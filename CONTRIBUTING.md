@@ -139,73 +139,9 @@ current GitHub milestone list. A collision MUST be resolved by choosing the
 next available number and updating references, never by forcing conflicting
 metadata through review.
 
-## Required issue structure
+## Work items
 
-Use an imperative title in specific domain language. Prefer “Expose impacted
-tests for an API change” to “Implement impact service.” Avoid prefixes that
-duplicate labels or milestones.
-
-Every implementation task MUST use this body:
-
-~~~markdown
-**Milestone:** MNN - Outcome
-
-## Goal
-
-Describe the problem and observable result.
-
-## Scope
-
-- Included behavior and boundaries.
-
-## Design decisions
-
-- Important choices, assumptions, constraints, compatibility effects, and ADR
-  links.
-
-## Acceptance criteria
-
-- [ ] Observable behavior and verification evidence.
-- [ ] Relevant failure or negative behavior.
-- [ ] Documentation and operational effects.
-
-## Out of scope
-
-- Explicit exclusions and deferred work.
-~~~
-
-Acceptance criteria MUST describe externally observable behavior or verifiable
-invariants, not activities such as “create a class” or “write tests.” Known
-limitations MUST be recorded rather than hidden.
-
-## Pull-request-sized work
-
-A pull request MUST:
-
-- solve one problem or deliver one coherent vertical capability;
-- keep the repository buildable and deployable;
-- include the implementation, tests, documentation, contract changes, and
-  migration required for that capability;
-- be reviewable without depending on an unmerged speculative follow-up; and
-- contain evidence for expected and important failure behavior.
-
-The roadmap's acceptance ingredients are not individual pull-request
-boundaries. A delivery slice SHOULD combine the contracts, implementation,
-persistence, adapters, tests, documentation, and operational evidence required
-for one observable outcome. Do not split work merely by file, layer, language,
-or artifact type.
-
-Split work when it combines independent behavior, broad cleanup, dependency
-upgrades, schema redesign, unrelated formatting, or several architectural
-decisions. A change is not automatically too large because it touches several
-layers; a thin vertical slice may legitimately include domain, application,
-adapter, storage, and tests.
-
-Placeholder abstractions, empty packages, unused ports, and future
-configuration MUST NOT be created merely to make a roadmap look implemented.
-
-When one approved outcome requires multiple dependent pull requests, follow the
-[multi-PR execution-plan guidance](docs/development/harness.md#multi-pr-execution-plans).
+Use the applicable Matt Pocock skill to structure a ticket or PR. Include the milestone, observable acceptance criteria and important failure cases. Link dependencies and record material compatibility decisions.
 
 ## Development workflow
 
@@ -294,7 +230,7 @@ A pull request MUST state:
 
 ## Review checklist
 
-- [ ] MUST: The issue belongs to a milestone and follows the required structure.
+- [ ] MUST: The issue belongs to a milestone and identifies observable acceptance criteria.
 - [ ] MUST: The change is one coherent capability with explicit exclusions.
 - [ ] MUST: Material assumptions and unresolved questions are visible.
 - [ ] MUST: Dependencies point inward; infrastructure does not leak into domain

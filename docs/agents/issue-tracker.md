@@ -6,7 +6,7 @@
 - Use `gh` with an explicit repository target for writes.
 - Follow the repository's issue and PR requirements and obtain authorization for external writes.
 
-For issue creation and PR preparation, see the repository's
+Use the applicable skill for issue and PR structure. For required metadata and evidence, see the repository's
 [contribution rules](../../CONTRIBUTING.md) and [GitHub templates](../../.github).
 Use an existing published milestone where the contribution rules require one.
 Reuse a relevant issue or PR and check for existing records before retrying an
@@ -35,7 +35,7 @@ File issues only into the user's own repo. Never file into `mattpocock/skills` (
 When set to `yes`, PRs run through the same labels and states as issues, using the `gh pr` equivalents:
 
 - **Read a PR**: `gh pr view <number>`, then `gh pr view <number> --comments` (off a TTY, `--comments` prints only the comments, not the body), and `gh pr diff <number>` for the diff.
-- **List external PRs for triage**: `gh api --paginate 'repos/{owner}/perfeng-contracts/pulls?state=open' --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR") | not) | {number, title, author: .user.login, author_association, labels: [.labels[].name]}'`.
+- **List external PRs for triage**: `gh api --paginate 'repos/stanimirivanov/argus/pulls?state=open' --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR") | not) | {number, title, author: .user.login, author_association, labels: [.labels[].name]}'`.
 - **Comment / label / close**: `gh pr comment`, `gh pr edit --add-label`/`--remove-label`, `gh pr close`.
 
 GitHub shares one number space across issues and PRs, so a bare `#42` may be either: resolve with `gh pr view 42` and fall back to `gh issue view 42`.

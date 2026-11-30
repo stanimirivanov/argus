@@ -12,7 +12,7 @@ import (
 const (
 	documentationPolicy = "CONTRIBUTING.md#documentation"
 	decisionPolicy      = "docs/adr/README.md#naming-and-lifecycle"
-	issuePolicy         = "CONTRIBUTING.md#required-issue-structure"
+	issuePolicy         = "CONTRIBUTING.md#work-items"
 	pullRequestPolicy   = "CONTRIBUTING.md#pull-request-description"
 )
 
