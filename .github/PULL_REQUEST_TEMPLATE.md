@@ -1,43 +1,11 @@
-## Linked work
+## Summary
 
-- Issue:
-- Milestone: MNN - Outcome
+Link the issue and milestone. Describe the outcome, scope and any assumptions affecting review.
 
-## Outcome and scope
+## Evidence
 
-Problem and resulting behavior:
+Give verification commands and results, including checks that could not run.
 
-Boundaries and deliberate exclusions:
+## Merge risk
 
-Assumptions and unresolved questions:
-
-## Design, compatibility, and operations
-
-- ADRs:
-- Contract/API/schema effects:
-- Security/privacy effects:
-- Rollout and recovery:
-
-## Verification
-
-- [ ] Formatting
-- [ ] Static analysis and type checking
-- [ ] Unit/application tests
-- [ ] Integration/contract tests where applicable
-- [ ] Generated contract artifacts are reproducible where applicable
-- [ ] Race/concurrency/fuzz checks where applicable
-- [ ] Migration empty-database and upgrade checks where applicable
-- [ ] Vulnerability, dependency, and license checks
-
-Commands and evidence:
-
-Checks not run, blocking conditions, and residual risk:
-
-## Limitations and review
-
-- [ ] One coherent, independently mergeable capability
-- [ ] Relevant negative/failure behavior is tested
-- [ ] Documentation and troubleshooting are current
-- [ ] No secrets, production data, machine-specific paths, or unrelated churn
-
-Known limitations and follow-up:
+Explain compatibility, security, rollout or recovery effects and residual risk. Link relevant decisions.
