@@ -73,6 +73,7 @@ var productionPackagePolicy = map[string]packagePolicy{
 	modulePath + "/internal/performance/adapters/cataloghttp":             {adapterLayer, performanceCapability},
 	modulePath + "/internal/performance/adapters/cli/catalogcli":          {adapterLayer, performanceCapability},
 	modulePath + "/cmd/performance-catalog":                               {compositionRootLayer, productCapability},
+	modulePath + "/cmd/performance-catalog-pilot":                         {compositionRootLayer, productCapability},
 	modulePath + "/internal/performance/adapters/perfeng":                 {adapterLayer, performanceCapability},
 	modulePath + "/internal/adaptation":                                   {domainLayer, adaptationCapability},
 	modulePath + "/internal/adaptation/browserlocator":                    {applicationLayer, adaptationCapability},
