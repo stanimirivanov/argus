@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stanimirivanov/argus/internal/commandline"
 	"github.com/stanimirivanov/argus/internal/performance/adapters/cataloghttp"
 	"github.com/stanimirivanov/argus/internal/performance/adapters/perfeng"
 )
@@ -428,7 +429,17 @@ func writeCapture(path string, actual capture) error {
 	return os.WriteFile(path, append(b, '\n'), 0600)
 }
 
+var commandSpec = commandline.Spec{
+	Name:     "performance-catalog-pilot",
+	Role:     "run the registered Perfeng catalog assertion and its offline replay",
+	Synopsis: "performance-catalog-pilot [--replay | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
+}
+
 func main() {
+	if code, handled := commandline.HandleMeta(os.Args[1:], os.Stdout, os.Stderr, commandSpec); handled {
+		os.Exit(code)
+	}
+
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
