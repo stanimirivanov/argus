@@ -33,14 +33,17 @@ func rejectSettlement(t *testing.T, store *PerformanceStore, scope requestintent
 	}
 }
 
-func waitForClaimBlock(t *testing.T, store *integratedStore, blocker int) {
+func waitForClaimBlock(t *testing.T, store *integratedStore, blocker int, until time.Time) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for {
-		var waiting bool
-		if err := store.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, blocker).Scan(&waiting); err != nil {
+		var waiting, live bool
+		if err := store.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))), clock_timestamp() < $2::timestamptz`, blocker, until).Scan(&waiting, &live); err != nil {
 			t.Fatal("settlement did not reach claim lock", err)
+		}
+		if !live {
+			t.Fatal("lease expired before observing blocked settlement")
 		}
 		if waiting {
 			return
@@ -220,7 +223,9 @@ func TestPerformanceOutcomeRollbackAndDatabaseGuards(t *testing.T) {
 
 func TestPerformanceOutcomeRechecksLeaseAfterWaitingForRowLock(t *testing.T) {
 	store, data := claimFixture(t, 0)
-	claim, err := store.runtime.Performance().ClaimRequest(t.Context(), data.Scope, 5*time.Second)
+	// Expire the lease while settlement can still acquire the lock within
+	// the five-second transaction lock timeout.
+	claim, err := store.runtime.Performance().ClaimRequest(t.Context(), data.Scope, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +247,7 @@ func TestPerformanceOutcomeRechecksLeaseAfterWaitingForRowLock(t *testing.T) {
 		_, err := store.runtime.Performance().SettleRequest(t.Context(), data.Scope, claim, outcome)
 		result <- err
 	}()
-	waitForClaimBlock(t, store, blocker)
+	waitForClaimBlock(t, store, blocker, claim.Until)
 	if _, err := tx.Exec(t.Context(), `SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz-clock_timestamp())))+0.01)`, claim.Until); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +255,10 @@ func TestPerformanceOutcomeRechecksLeaseAfterWaitingForRowLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := <-result; !errors.Is(err, requestintent.ErrConflict) {
-		t.Fatal("expired owner settled", err)
+		t.Fatalf("settlement after lease expiry: want conflict, got %v", err)
+	}
+	if _, err := store.runtime.Performance().RequestOutcome(t.Context(), data.Scope, claim.Pending.After); !errors.Is(err, requestintent.ErrNotFound) {
+		t.Fatalf("outcome after lease expiry: want not found, got %v", err)
 	}
 	reclaimed, err := store.runtime.Performance().ClaimRequest(t.Context(), data.Scope, time.Minute)
 	if err != nil || reclaimed.Fence <= claim.Fence {
