@@ -108,14 +108,14 @@ func TestCheckRepositoryReportsIssueAndPullRequestTemplateDrift(t *testing.T) {
 	t.Parallel()
 
 	root := validRepository(t)
-	issue := strings.Replace(validIssueTemplate, "## Scope", "## Included", 1)
+	issue := strings.Replace(validIssueTemplate, "Acceptance criteria", "Outcome", 1)
 	writeFixture(t, root, ".github/ISSUE_TEMPLATE/work-item.md", issue)
-	pullRequest := strings.Replace(validPullRequestTemplate, "- Issue:\n", "", 1)
+	pullRequest := strings.Replace(validPullRequestTemplate, "Issue", "Change", 1)
 	writeFixture(t, root, ".github/PULL_REQUEST_TEMPLATE.md", pullRequest)
 
 	violations := mustCheck(t, root)
 	assertRuleCount(t, violations, "template.issue", 1)
-	assertViolationContains(t, violations, "template.pull-request", "Issue:")
+	assertViolationContains(t, violations, "template.pull-request", "issue")
 }
 
 func validRepository(t *testing.T) string {
@@ -190,101 +190,24 @@ func formatViolations(violations []violation) string {
 
 const validContributing = `# Contributing
 
-## TL;DR
+## Work items
 
-- Follow the policy.
-
-## Required issue structure
-
-~~~markdown
-**Milestone:** MNN - Outcome
-
-## Goal
-
-Describe the result.
-
-## Scope
-
-- Included behavior.
-
-## Design decisions
-
-- Important decisions.
-
-## Acceptance criteria
-
-- [ ] Observable behavior.
-- [ ] Failure behavior.
-- [ ] Documentation.
-
-## Out of scope
-
-- Deferred work.
-~~~
+Include the milestone and acceptance criteria.
 
 ## Pull request description
 
-- Required evidence.
+Report verification and residual risk.
 `
 
-const validIssueTemplate = `---
-name: Work item
----
+// These intentionally use a different layout from the GitHub templates.
+const validIssueTemplate = `Acceptance criteria include Failure behavior.
 
-**Milestone:** MNN - Outcome
-
-## Goal
-
-Describe the result.
-
-## Scope
-
-- Included behavior.
-
-## Design decisions
-
-- Important decisions.
-
-## Acceptance criteria
-
-- [ ] Observable behavior.
-- [ ] Failure behavior.
-- [ ] Documentation.
-
-## Out of scope
-
-- Deferred work.
+Milestone
 `
 
-const validPullRequestTemplate = `## Linked work
-
-- Issue:
-- Milestone:
-
-## Outcome and scope
-
-Problem and resulting behavior:
-
-Boundaries and deliberate exclusions:
-
-Assumptions and unresolved questions:
-
-## Design, compatibility, and operations
-
-- ADRs:
-- Contract/API/schema effects:
-- Security/privacy effects:
-- Rollout and recovery:
-
-## Verification
-
-Commands and evidence:
-
-Checks not run, blocking conditions, and residual risk:
-
-## Limitations and review
-
-Known limitations and follow-up:
+const validPullRequestTemplate = `Residual risk and Compatibility
+Verification
+Milestone and Issue
 `
 
 const validADRIndex = `# Architecture decision records

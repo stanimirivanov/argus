@@ -2,22 +2,11 @@
 
 ## Agent skills
 
-Use `mattpocock/skills` as the primary workflow for planning, ticketing,
-implementation, TDD, review, and pull requests. The skills take precedence where
-contributor guidance covers the same steps. Follow the repository's technical
-requirements, verification gates, and authorization boundaries.
+Use `mattpocock/skills` as the primary workflow for planning, ticketing, implementation, TDD, review and pull requests. Repository verification gates, architectural constraints and authorization requirements apply throughout.
 
-### Issue tracker
-
-Use GitHub Issues in `stanimirivanov/argus`. See [issue tracker configuration](docs/agents/issue-tracker.md).
-
-### Triage labels
-
-Use the default Matt Pocock label mapping. See [triage labels](docs/agents/triage-labels.md).
-
-### Domain docs
-
-Use a single root glossary and ADRs in `docs/adr/`. See [domain docs](docs/agents/domain.md).
+- For issues, dependencies and PR delivery, read the [issue tracker configuration](docs/agents/issue-tracker.md).
+- For triage, read the [label mapping](docs/agents/triage-labels.md).
+- For domain terms, ownership and architectural decisions, read the [domain guide](docs/agents/domain.md).
 
 ## Architecture and implementation
 
