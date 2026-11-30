@@ -1,0 +1,54 @@
+name: Replay performance catalog finding
+on:
+  workflow_dispatch:
+    inputs:
+      assessment:
+        description: Commit-pinned assessment.md URL from the provider PR
+        required: true
+      release_verification_revision:
+        description: Reviewed release-verification Git commit supporting replay-case
+        required: true
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build the Argus-owned runner
+        run: go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/argus-catalog" ./cmd/performance-catalog-pilot
+      - name: Validate the platform revision
+        env:
+          RV_REVISION: ${{ inputs.release_verification_revision }}
+        run: '[[ $RV_REVISION =~ ^[a-f0-9]{40}$ ]]'
+      - uses: actions/checkout@v7
+        with:
+          repository: stanimirivanov/release-verification
+          ref: ${{ inputs.release_verification_revision }}
+          path: release-verification
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: release-verification/go.mod
+          cache-dependency-path: release-verification/go.sum
+      - name: Replay the published finding with both provider builds offline
+        working-directory: release-verification
+        env:
+          ASSESSMENT: ${{ inputs.assessment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          go build -o "$RUNNER_TEMP/rv" ./cmd/rv
+          scripts/consumer-replay-case.sh "$ASSESSMENT" "$RUNNER_TEMP/argus-catalog" "$RUNNER_TEMP/catalog-replay" "$RUNNER_TEMP/rv"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: performance-catalog-replay
+          path: ${{ runner.temp }}/catalog-replay/replay.json

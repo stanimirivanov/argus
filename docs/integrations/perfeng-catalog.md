@@ -147,3 +147,30 @@ and immutable resource guards, as well as the complete migration/upgrade chain.
 See [ADR-0052](../adr/0052-pin-perfeng-catalog-validation.md) and
 [ADR-0053](../adr/0053-fetch-authorized-catalogs-for-inspection.md) and
 [ADR-0054](../adr/0054-publish-immutable-performance-catalogs-atomically.md).
+
+## Release Verification compatibility pilot
+
+The Argus-owned `cmd/performance-catalog-pilot` reads disposable build pins from
+the authorized request and runs the same `cataloghttp.Source.Fetch` used by
+`performance-catalog`. The two-page scenario requires the pinned checkout smoke
+profile and approved baseline on the final page. The single-page control
+requires the same profile and baseline in one complete page. An observed
+premature final page counts as an assertion failure only if the real reader
+rejects the incomplete snapshot and returns no pages. Authorization refusals
+and unavailable responses leave the check unverified.
+
+The runner uses Perfeng's public contract example and test-only provider
+binaries. A replay case carries synthetic response bodies and normalized cursor
+queries. No headers, bearer credentials or live endpoint origins enter the
+case. Offline execution feeds that request sequence through the same HTTP
+reader using a closed transport and a fixed fixture clock. It exercises the
+reader's publication precondition. Durable store behavior is covered separately
+by the `performance-catalog` integration tests.
+
+Build the runner on Linux amd64 with the Go version in `go.mod` and
+`CGO_ENABLED=0 go build -trimpath -buildvcs=false ./cmd/performance-catalog-pilot`.
+Dispatch **Replay performance catalog finding** from the corresponding Argus
+revision with the published provider detail URL and the reviewed Release
+Verification commit. The provider detail pins the exact runner binary and
+capture digest. The offline result preserves the linked live finding even
+when the capture cannot be replayed.
