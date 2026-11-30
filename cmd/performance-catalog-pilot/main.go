@@ -26,7 +26,8 @@ import (
 
 const catalogPath = "/v1/performance-catalog"
 const fixtureToken = "local-catalog-pilot"
-const clockText = "2026-10-22T12:00:00Z"
+
+var fixtureClock = time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
 
 type exchange struct {
 	Cursor string          `json:"cursor"`
@@ -77,10 +78,9 @@ type catalogPage struct {
 }
 
 func inspect(ctx context.Context, endpoint string, transport http.RoundTripper, trace *[]exchange, single bool) (observation, error) {
-	at, _ := time.Parse(time.RFC3339, clockText)
 	source := cataloghttp.Source{
 		Endpoint: endpoint, Token: fixtureToken, Client: &http.Client{Transport: transport},
-		Clock: func() time.Time { return at },
+		Clock: func() time.Time { return fixtureClock },
 		Expected: perfeng.Expectations{Issuer: "https://provider.example/identity", PrincipalIssuer: "https://auth.example/tenant",
 			PrincipalID: "argus-service", ProducerID: "perfeng-control-plane", ProducerVersion: "1.0.0"},
 	}
@@ -94,6 +94,7 @@ func inspect(ctx context.Context, endpoint string, transport http.RoundTripper, 
 				return observation{"failed", output{Catalog: "rejected incomplete snapshot", Pages: 1}}, nil
 			}
 		}
+
 		return observation{}, fmt.Errorf("no usable catalog observation: %w", err)
 	}
 	expectedPages := 2
@@ -111,6 +112,7 @@ func inspect(ctx context.Context, endpoint string, transport http.RoundTripper, 
 			}
 		}
 	}
+
 	return observation{"failed", output{Catalog: "pinned profile or approved baseline missing", Pages: len(pages)}}, nil
 }
 
@@ -137,6 +139,7 @@ func replay(ctx context.Context, data capture) error {
 	if err != nil {
 		return err
 	}
+
 	return json.NewEncoder(os.Stdout).Encode(results)
 }
 
@@ -155,6 +158,7 @@ func replayPair(ctx context.Context, data capture) (map[string]observation, erro
 			}
 			x := side.trace[index]
 			observed = append(observed, x)
+
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(x.Body)), Header: make(http.Header)}, nil
 		})
 		result, err := inspect(ctx, "http://127.0.0.1"+catalogPath, play, &observed, data.Single)
@@ -166,21 +170,21 @@ func replayPair(ctx context.Context, data capture) (map[string]observation, erro
 		}
 		results[side.name] = result
 	}
+
 	return results, nil
 }
 
-func captureLive(ctx context.Context, path, seed string, single bool) (observation, []exchange, error) {
+func captureLive(ctx context.Context, path, seed string, single bool) (_ observation, _ []exchange, resultErr error) {
 	cmd := exec.CommandContext(ctx, path, "-test.run=^TestServeCatalogPilot$")
 	cmd.Env = []string{"PERFENG_CATALOG_PILOT=multi"}
 	if single {
 		cmd.Env = []string{"PERFENG_CATALOG_PILOT=single"}
 	}
-	fixture, err := os.Open(seed)
+	fixture, err := os.ReadFile(seed)
 	if err != nil {
 		return observation{}, nil, err
 	}
-	defer fixture.Close()
-	cmd.Stdin = fixture
+	cmd.Stdin = bytes.NewReader(fixture)
 	cmd.Stderr = os.Stderr
 	stream, err := cmd.StdoutPipe()
 	if err != nil {
@@ -189,7 +193,7 @@ func captureLive(ctx context.Context, path, seed string, single bool) (observati
 	if err := cmd.Start(); err != nil {
 		return observation{}, nil, err
 	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	defer func() { resultErr = errors.Join(resultErr, stopProvider(cmd)) }()
 	line, err := bufio.NewReader(stream).ReadString('\n')
 	if err != nil {
 		return observation{}, nil, err
@@ -208,16 +212,32 @@ func captureLive(ctx context.Context, path, seed string, single bool) (observati
 			return response, err
 		}
 		b, err := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
-		response.Body.Close()
+		err = errors.Join(err, response.Body.Close())
 		if err != nil || len(b) > 2<<20 || !json.Valid(b) {
 			return nil, errors.New("invalid catalog capture")
 		}
 		response.Body = io.NopCloser(bytes.NewReader(b))
 		observed = append(observed, exchange{r.URL.Query().Encode(), b})
+
 		return response, nil
 	})
 	o, err := inspect(ctx, endpoint, record, &observed, single)
+
 	return o, observed, err
+}
+
+func stopProvider(cmd *exec.Cmd) error {
+	kill := cmd.Process.Kill()
+	if errors.Is(kill, os.ErrProcessDone) {
+		kill = nil
+	}
+	wait := cmd.Wait()
+	var exited *exec.ExitError
+	if errors.As(wait, &exited) {
+		wait = nil // The process usually exits because the pilot stopped it.
+	}
+
+	return errors.Join(kill, wait)
 }
 
 // Only the standalone fixture's projected JSON and normalized cursor queries
@@ -258,21 +278,7 @@ func sanitize(trace []exchange) error {
 		if err != nil {
 			return err
 		}
-		var metadata map[string]json.RawMessage
-		var identity map[string]json.RawMessage
-		if err := json.Unmarshal(page["snapshot"], &metadata); err != nil {
-			return err
-		}
-		if err := json.Unmarshal(metadata["reference"], &identity); err != nil {
-			return err
-		}
-		identity["id"] = json.RawMessage(`"catalog-pilot"`)
-		metadata["reference"], err = json.Marshal(identity)
-		if err != nil {
-			return err
-		}
-		page["snapshot"], err = json.Marshal(metadata)
-		if err != nil {
+		if err := normalizeSnapshot(page); err != nil {
 			return err
 		}
 		trace[index].Body, err = json.Marshal(page)
@@ -280,6 +286,30 @@ func sanitize(trace []exchange) error {
 			return err
 		}
 	}
+
+	return nil
+}
+
+func normalizeSnapshot(page map[string]json.RawMessage) error {
+	var metadata map[string]json.RawMessage
+	var identity map[string]json.RawMessage
+	if err := json.Unmarshal(page["snapshot"], &metadata); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(metadata["reference"], &identity); err != nil {
+		return err
+	}
+	identity["id"] = json.RawMessage(`"catalog-pilot"`)
+	encoded, err := json.Marshal(identity)
+	if err != nil {
+		return err
+	}
+	metadata["reference"] = encoded
+	page["snapshot"], err = json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -296,14 +326,15 @@ type request struct {
 	} `json:"receipt"`
 }
 
-func digest(path string) (string, error) {
+func digest(path string) (_ string, resultErr error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { resultErr = errors.Join(resultErr, f.Close()) }()
 	h := sha256.New()
 	_, err = io.Copy(h, f)
+
 	return fmt.Sprintf("%x", h.Sum(nil)), err
 }
 
@@ -324,8 +355,14 @@ func run() error {
 		if err := d.Decode(&data); err != nil {
 			return err
 		}
+
 		return replay(ctx, data)
 	}
+
+	return runLive(ctx, *base, *head, *seed, *capturePath, *single)
+}
+
+func runLive(ctx context.Context, baseline, candidate, seed, capturePath string, single bool) error {
 	var req request
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 2<<20)).Decode(&req); err != nil {
 		return err
@@ -337,52 +374,58 @@ func run() error {
 	self, err := digest(executable)
 	reg := req.Receipt.Registration
 	runner := "argus-catalog-ci"
-	if *single {
+	if single {
 		runner += "-single"
 	}
 	if err != nil || req.ID == "" || reg.Runner != runner || reg.Consumer != self || reg.Assertion != self {
 		return errors.New("request does not pin the authorized Argus runner and assertion")
 	}
-	seedSHA, err := digest(*seed)
+	seedSHA, err := digest(seed)
 	if err != nil {
 		return err
 	}
-	actual := capture{Single: *single}
+	actual := capture{Single: single}
 	var attempts []any
 	for _, side := range []struct {
 		name, path, pin string
 		trace           *[]exchange
 	}{
-		{"baseline", *base, req.Baseline, &actual.Baseline}, {"candidate", *head, req.Candidate, &actual.Candidate},
+		{"baseline", baseline, req.Baseline, &actual.Baseline}, {"candidate", candidate, req.Candidate, &actual.Candidate},
 	} {
 		got, err := digest(side.path)
 		if err != nil || got != side.pin {
 			return errors.New("provider build pin does not match the authorized request")
 		}
-		result, trace, err := captureLive(ctx, side.path, *seed, *single)
+		result, trace, err := captureLive(ctx, side.path, seed, single)
 		if err != nil {
 			return err
 		}
 		*side.trace = trace
 		attempts = append(attempts, map[string]any{"requestID": req.ID, "producer": reg.Runner, "attemptID": rand.Text(),
 			"side": side.name, "mode": "live", "providerSHA256": got, "consumerRevision": self, "assertionRevision": self,
-			"configuration":      map[string]string{"scenario": fmt.Sprintf("single-page=%t", *single)},
+			"configuration":      map[string]string{"scenario": fmt.Sprintf("single-page=%t", single)},
 			"startingConditions": map[string]string{"fixtureSHA256": seedSHA, "fixture": "fresh fixture provider and authorized checkout profile"},
 			"outcome":            result.Outcome, "output": result.Output})
 	}
-	if *capturePath != "" {
-		if err := errors.Join(sanitize(actual.Baseline), sanitize(actual.Candidate)); err != nil {
-			return err
-		}
-		b, err := json.Marshal(actual)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(*capturePath, append(b, '\n'), 0600); err != nil {
+	if capturePath != "" {
+		if err := writeCapture(capturePath, actual); err != nil {
 			return err
 		}
 	}
+
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"attempts": attempts})
+}
+
+func writeCapture(path string, actual capture) error {
+	if err := errors.Join(sanitize(actual.Baseline), sanitize(actual.Candidate)); err != nil {
+		return err
+	}
+	b, err := json.Marshal(actual)
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(path, append(b, '\n'), 0600)
 }
 
 func main() {
