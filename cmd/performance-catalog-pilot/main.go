@@ -85,7 +85,12 @@ func inspect(ctx context.Context, endpoint string, transport http.RoundTripper, 
 		Expected: fixtureExpectations(),
 	}
 
-	return inspectSource(ctx, source, trace, single)
+	expectedPages := 2
+	if single {
+		expectedPages = 1
+	}
+
+	return inspectSource(ctx, source, trace, expectedPages)
 }
 
 func fixtureExpectations() perfeng.Expectations {
@@ -95,23 +100,21 @@ func fixtureExpectations() perfeng.Expectations {
 	}
 }
 
-func inspectSource(ctx context.Context, source cataloghttp.Source, trace *[]exchange, single bool) (observation, error) {
+func inspectSource(ctx context.Context, source cataloghttp.Source, trace *[]exchange, expectedPages int) (observation, error) {
 	pages, err := source.Fetch(ctx)
 	if err != nil {
-		// The reader must reject the entire response. Transport failure,
-		// authorization refusal and unrelated errors leave the attempt unresolved.
-		if pages == nil && !single && len(*trace) == 1 && err.Error() == "incomplete, mixed or reordered catalog pages" {
+		// A finding requires the real reader to reject the whole catalog.
+		// Transport and other validation errors leave the attempt unresolved.
+		if pages == nil && ctx.Err() == nil && expectedPages > 1 && len(*trace) == expectedPages-1 &&
+			err.Error() == "incomplete, mixed or reordered catalog pages" {
 			var page catalogPage
-			if json.Unmarshal((*trace)[0].Body, &page) == nil && page.Snapshot.TotalPages > 1 && page.Page.NextCursor == nil {
-				return observation{"failed", output{Catalog: "rejected incomplete snapshot", Pages: 1}}, nil
+			if json.Unmarshal((*trace)[len(*trace)-1].Body, &page) == nil &&
+				page.Snapshot.TotalPages > len(*trace) && page.Page.NextCursor == nil {
+				return observation{"failed", output{Catalog: "rejected incomplete snapshot", Pages: len(*trace)}}, nil
 			}
 		}
 
 		return observation{}, fmt.Errorf("no usable catalog observation: %w", err)
-	}
-	expectedPages := 2
-	if single {
-		expectedPages = 1
 	}
 	var target catalogPage
 	if len(pages) == expectedPages && json.Unmarshal(pages[len(pages)-1], &target) == nil {
@@ -218,7 +221,14 @@ func captureLive(ctx context.Context, path, seed string, single bool) (_ observa
 	var observed []exchange
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	record := transportFunc(func(r *http.Request) (*http.Response, error) {
+	o, err := inspect(ctx, endpoint, recordCatalog(transport, &observed), &observed, single)
+
+	return o, observed, err
+}
+
+// recordCatalog keeps the bounded observed exchanges in memory for the assertion.
+func recordCatalog(transport http.RoundTripper, observed *[]exchange) transportFunc {
+	return func(r *http.Request) (*http.Response, error) {
 		response, err := transport.RoundTrip(r)
 		if err != nil || response.StatusCode != 200 {
 			return response, err
@@ -229,13 +239,10 @@ func captureLive(ctx context.Context, path, seed string, single bool) (_ observa
 			return nil, errors.New("invalid catalog capture")
 		}
 		response.Body = io.NopCloser(bytes.NewReader(b))
-		observed = append(observed, exchange{r.URL.Query().Encode(), b})
+		*observed = append(*observed, exchange{r.URL.Query().Encode(), b})
 
 		return response, nil
-	})
-	o, err := inspect(ctx, endpoint, record, &observed, single)
-
-	return o, observed, err
+	}
 }
 
 func stopProvider(cmd *exec.Cmd) error {
@@ -353,7 +360,8 @@ func digest(path string) (_ string, resultErr error) {
 func run() error {
 	offline := flag.Bool("replay", false, "read the pinned capture from stdin")
 	stagingEndpoint := flag.String("staging-endpoint", "", "record reader times for one disposable loopback staging traversal")
-	stagingVerify := flag.Bool("staging-verify", false, "verify one sanitized single-page staging response from stdin")
+	stagingVerify := flag.Bool("staging-verify", false, "verify one sanitized staging traversal from stdin")
+	stagingPages := flag.Int("staging-pages", 1, "expected complete staging catalog pages (1 or 3)")
 	base := flag.String("baseline", "", "disposable baseline test executable")
 	head := flag.String("candidate", "", "disposable candidate test executable")
 	single := flag.Bool("single-page", false, "exercise the passing single-page control")
@@ -362,15 +370,18 @@ func run() error {
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
-	if *stagingVerify || *stagingEndpoint != "" {
+	if *stagingVerify || *stagingEndpoint != "" || *stagingPages != 1 {
 		if *offline || *base != "" || *head != "" || *single || *seed != "" || *capturePath != "" || (*stagingVerify && *stagingEndpoint != "") || flag.NArg() != 0 {
 			return errors.New("select exactly one staging pilot mode")
 		}
+		if *stagingPages != 1 && *stagingPages != 3 {
+			return errors.New("staging requires a one-page or three-page catalog scenario")
+		}
 		if *stagingVerify {
-			return verifyStaging(ctx, os.Stdin, os.Stdout)
+			return verifyStaging(ctx, os.Stdin, os.Stdout, *stagingPages)
 		}
 
-		return runStaging(ctx, *stagingEndpoint, os.Getenv("ARGUS_CATALOG_STAGING_TOKEN"), os.Stdout)
+		return runStaging(ctx, *stagingEndpoint, os.Getenv("ARGUS_CATALOG_STAGING_TOKEN"), os.Stdout, *stagingPages)
 	}
 	if *offline {
 		var data capture
@@ -455,7 +466,7 @@ func writeCapture(path string, actual capture) error {
 var commandSpec = commandline.Spec{
 	Name:     "performance-catalog-pilot",
 	Role:     "run the registered Perfeng catalog assertion and its offline replay",
-	Synopsis: "performance-catalog-pilot [--replay | --staging-endpoint URL | --staging-verify | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
+	Synopsis: "performance-catalog-pilot [--replay | --staging-endpoint URL [--staging-pages N] | --staging-verify [--staging-pages N] | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
 }
 
 func main() {

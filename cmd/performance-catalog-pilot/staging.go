@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/stanimirivanov/argus/internal/performance/adapters/cataloghttp"
+	"github.com/stanimirivanov/argus/internal/performance/adapters/perfeng"
 )
 
-// A successful read supplies the times used for validation and for the final
-// freshness check, in that order. The capture tool owns persistence.
+// Report only the clock reads reached during the traversal. The capture tool
+// owns persistence and matches each observation to the approved scenario.
 type stagingObservation struct {
 	Observation     observation `json:"observation"`
 	ValidationTimes []time.Time `json:"validationTimes"`
@@ -22,12 +23,13 @@ type stagingObservation struct {
 
 type stagingFixture struct {
 	Response        json.RawMessage `json:"response"`
+	Exchanges       []exchange      `json:"exchanges"`
 	ValidationTimes []time.Time     `json:"validationTimes"`
 }
 
 const stagingFixtureLimit = 3 << 20
 
-func runStaging(ctx context.Context, endpoint, token string, output io.Writer) error {
+func runStaging(ctx context.Context, endpoint, token string, output io.Writer, expectedPages int) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != catalogPath ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
@@ -37,11 +39,12 @@ func runStaging(ctx context.Context, endpoint, token string, output io.Writer) e
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	result := stagingObservation{}
+	var observed []exchange
 	source := cataloghttp.Source{
 		Endpoint: endpoint,
 		Token:    token,
 		Expected: fixtureExpectations(),
-		Client:   &http.Client{Transport: transport},
+		Client:   &http.Client{Transport: recordCatalog(transport, &observed)},
 		Clock: func() time.Time {
 			now := time.Now().UTC()
 			result.ValidationTimes = append(result.ValidationTimes, now)
@@ -50,41 +53,47 @@ func runStaging(ctx context.Context, endpoint, token string, output io.Writer) e
 		},
 	}
 
-	return reportStaging(ctx, source, &result, output)
-}
-
-func verifyStaging(ctx context.Context, input io.Reader, output io.Writer) error {
-	var fixture stagingFixture
-	// Read one extra byte so the decoder's end-of-input check can distinguish
-	// actual EOF from a longer stream with a valid prefix.
-	wire := &io.LimitedReader{R: input, N: stagingFixtureLimit + 1}
-	decoder := json.NewDecoder(wire)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&fixture); err != nil || len(fixture.Response) == 0 || len(fixture.Response) > 2<<20 ||
-		len(fixture.ValidationTimes) != 2 || fixture.ValidationTimes[0].IsZero() ||
-		fixture.ValidationTimes[1].Before(fixture.ValidationTimes[0]) || decoder.Decode(new(json.RawMessage)) != io.EOF || wire.N == 0 {
-		return errors.New("invalid sanitized staging fixture")
+	if err := observeStaging(ctx, source, &observed, &result, expectedPages); err != nil {
+		return err
 	}
 
+	return json.NewEncoder(output).Encode(result)
+}
+
+func verifyStaging(ctx context.Context, input io.Reader, output io.Writer, expectedPages int) error {
+	fixture, err := readStagingFixture(input, expectedPages)
+	if err != nil {
+		return err
+	}
+	count := len(fixture.Exchanges)
+
 	result := stagingObservation{}
-	requests := 0
+	var observed []exchange
 	transport := transportFunc(func(r *http.Request) (*http.Response, error) {
-		requests++
-		if requests != 1 || r.Method != http.MethodGet || r.URL.Path != catalogPath || r.URL.RawQuery != "" {
-			return nil, errors.New("request absent from single-page staging fixture")
+		index := len(observed)
+		if index >= count || r.Method != http.MethodGet || r.URL.Path != catalogPath {
+			return nil, errors.New("request absent from staging fixture")
+		}
+		captured := fixture.Exchanges[index]
+		query := ""
+		if captured.Cursor != "" {
+			query = url.Values{"cursor": {captured.Cursor}}.Encode()
+		}
+		if r.URL.RawQuery != query || len(captured.Body) == 0 || len(captured.Body) > 2<<20 {
+			return nil, errors.New("request absent from staging fixture")
 		}
 
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": {"application/json"}},
-			Body:       io.NopCloser(bytes.NewReader(fixture.Response)),
+			Body:       io.NopCloser(bytes.NewReader(captured.Body)),
 		}, nil
 	})
 	source := cataloghttp.Source{
 		Endpoint: "http://127.0.0.1" + catalogPath,
 		Token:    fixtureToken,
 		Expected: fixtureExpectations(),
-		Client:   &http.Client{Transport: transport},
+		Client:   &http.Client{Transport: recordCatalog(transport, &observed)},
 		Clock: func() time.Time {
 			index := len(result.ValidationTimes)
 			if index >= len(fixture.ValidationTimes) {
@@ -96,16 +105,84 @@ func verifyStaging(ctx context.Context, input io.Reader, output io.Writer) error
 			return now
 		},
 	}
-
-	return reportStaging(ctx, source, &result, output)
-}
-
-func reportStaging(ctx context.Context, source cataloghttp.Source, result *stagingObservation, output io.Writer) error {
-	var err error
-	result.Observation, err = inspectSource(ctx, source, nil, true)
-	if err != nil || result.Observation.Outcome != "passed" || len(result.ValidationTimes) != 2 {
-		return errors.New("staging catalog did not satisfy the single-page assertion")
+	if err := observeStaging(ctx, source, &observed, &result, expectedPages); err != nil {
+		return err
+	}
+	if len(observed) != count || len(result.ValidationTimes) != len(fixture.ValidationTimes) {
+		return errors.New("sanitized staging fixture has unused evidence")
 	}
 
 	return json.NewEncoder(output).Encode(result)
+}
+
+func readStagingFixture(input io.Reader, expectedPages int) (stagingFixture, error) {
+	var fixture stagingFixture
+	// Read one extra byte to distinguish actual EOF from a longer stream with
+	// a valid prefix.
+	wire := &io.LimitedReader{R: input, N: stagingFixtureLimit + 1}
+	decoder := json.NewDecoder(wire)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fixture); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || wire.N == 0 {
+		return stagingFixture{}, errors.New("invalid sanitized staging fixture")
+	}
+	if expectedPages == 1 && fixture.Exchanges == nil {
+		fixture.Exchanges = []exchange{{Body: fixture.Response}}
+	} else if fixture.Response != nil || expectedPages == 1 {
+		return stagingFixture{}, errors.New("invalid sanitized staging fixture")
+	}
+	count := len(fixture.Exchanges)
+	if count < 1 || count > expectedPages || (expectedPages == 3 && count < 2) ||
+		len(fixture.ValidationTimes) < 1 || len(fixture.ValidationTimes) > 2 || fixture.ValidationTimes[0].IsZero() ||
+		(len(fixture.ValidationTimes) == 2 && fixture.ValidationTimes[1].Before(fixture.ValidationTimes[0])) {
+		return stagingFixture{}, errors.New("invalid sanitized staging fixture")
+	}
+
+	return fixture, nil
+}
+
+func observeStaging(ctx context.Context, source cataloghttp.Source, trace *[]exchange, result *stagingObservation, expectedPages int) error {
+	var err error
+	result.Observation, err = inspectSource(ctx, source, trace, expectedPages)
+	if err != nil || ctx.Err() != nil {
+		return errors.New("staging catalog observation is unverified")
+	}
+	if result.Observation.Outcome == "passed" && len(result.ValidationTimes) == 2 {
+		return nil
+	}
+	if expectedPages == 3 && result.Observation.Output.Catalog == "rejected incomplete snapshot" &&
+		len(result.ValidationTimes) == 1 && validTruncation(*trace, source.Expected, result.ValidationTimes[0]) {
+		return nil
+	}
+
+	return errors.New("staging catalog observation is unverified")
+}
+
+// The normal reader reports an incomplete snapshot before checking scope,
+// freshness or later page shapes. Validate each observed page as evidence.
+func validTruncation(trace []exchange, expected perfeng.Expectations, at time.Time) bool {
+	if len(trace) != 2 || perfeng.ValidatePageEvidence(trace[0].Body, expected, at) != nil ||
+		perfeng.ValidatePageEvidence(trace[1].Body, expected, at) != nil {
+		return false
+	}
+	type page struct {
+		Snapshot json.RawMessage `json:"snapshot"`
+		Page     struct {
+			Index      int     `json:"index"`
+			Cursor     *string `json:"cursor"`
+			NextCursor *string `json:"nextCursor"`
+		} `json:"page"`
+	}
+	var first, second page
+	if json.Unmarshal(trace[0].Body, &first) != nil || json.Unmarshal(trace[1].Body, &second) != nil ||
+		!bytes.Equal(first.Snapshot, second.Snapshot) || first.Page.Index != 0 || second.Page.Index != 1 ||
+		trace[0].Cursor != "" || first.Page.Cursor != nil || first.Page.NextCursor == nil ||
+		second.Page.Cursor == nil || *first.Page.NextCursor != *second.Page.Cursor || second.Page.NextCursor != nil ||
+		trace[1].Cursor != (url.Values{"cursor": {*first.Page.NextCursor}}).Encode() {
+		return false
+	}
+	var snapshot struct {
+		TotalPages int `json:"totalPages"`
+	}
+
+	return json.Unmarshal(first.Snapshot, &snapshot) == nil && snapshot.TotalPages == 3
 }
