@@ -111,7 +111,7 @@ func stagingReplayFromTestServer(t *testing.T, page, clocks []byte) stagingObser
 	t.Cleanup(simulation.Close)
 
 	var result bytes.Buffer
-	if err := runStagingReplay(t.Context(), simulation.URL+path, bytes.NewReader(clocks), &result); err != nil {
+	if err := runStagingReplay(t.Context(), simulation.URL+path, bytes.NewReader(clocks), &result, 1); err != nil {
 		t.Fatal(err)
 	}
 	var proof stagingObservation

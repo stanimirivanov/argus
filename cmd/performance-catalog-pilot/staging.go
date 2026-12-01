@@ -109,7 +109,7 @@ func verifyStaging(ctx context.Context, input io.Reader, output io.Writer, expec
 
 // runStagingReplay routes the existing assertion through an isolated HTTP
 // simulation. The runner receives only the recorded clock evidence on stdin.
-func runStagingReplay(ctx context.Context, endpoint string, input io.Reader, output io.Writer) error {
+func runStagingReplay(ctx context.Context, endpoint string, input io.Reader, output io.Writer, expectedPages int) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !strings.HasSuffix(u.EscapedPath(), catalogPath) {
@@ -118,8 +118,7 @@ func runStagingReplay(ctx context.Context, endpoint string, input io.Reader, out
 	var clock struct {
 		ValidationTimes []time.Time `json:"validationTimes"`
 	}
-	if !decodeStagingInput(input, 4096, &clock) || len(clock.ValidationTimes) != 2 || clock.ValidationTimes[0].IsZero() ||
-		clock.ValidationTimes[1].Before(clock.ValidationTimes[0]) {
+	if !decodeStagingInput(input, 4096, &clock) || !validStagingReplayClock(clock.ValidationTimes, expectedPages) {
 		return errors.New("invalid staging replay clock evidence")
 	}
 	transport := &http.Transport{}
@@ -133,12 +132,24 @@ func runStagingReplay(ctx context.Context, endpoint string, input io.Reader, out
 		Client:   &http.Client{Transport: recordCatalog(transport, &observed)},
 		Clock:    stagingClock(clock.ValidationTimes, &result),
 	}
-	result.Observation, err = inspectSource(ctx, source, &observed, 1)
+	result.Observation, err = inspectSource(ctx, source, &observed, expectedPages)
 	if err != nil || ctx.Err() != nil || len(result.ValidationTimes) != len(clock.ValidationTimes) {
+		return errors.New("staging catalog observation is unverified")
+	}
+	if len(clock.ValidationTimes) == 1 && (result.Observation.Output.Catalog != "rejected incomplete snapshot" ||
+		!validTruncation(observed, source.Expected, result.ValidationTimes[0])) {
 		return errors.New("staging catalog observation is unverified")
 	}
 
 	return json.NewEncoder(output).Encode(result)
+}
+
+func validStagingReplayClock(times []time.Time, expectedPages int) bool {
+	if len(times) == 1 {
+		return expectedPages == 3 && !times[0].IsZero()
+	}
+
+	return len(times) == 2 && !times[0].IsZero() && !times[1].Before(times[0])
 }
 
 func stagingClock(times []time.Time, result *stagingObservation) func() time.Time {
