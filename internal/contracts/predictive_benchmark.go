@@ -29,6 +29,7 @@ func DecodePredictiveDecisionsTrainingIndexV1(data []byte) (PredictiveDatasetInd
 		return index, err
 	}
 	err := json.Unmarshal(data, &index)
+
 	return index, err
 }
 

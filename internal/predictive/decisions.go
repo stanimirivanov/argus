@@ -104,6 +104,7 @@ func decisionTrainingReplay(training []Episode, start, end time.Time) (Replay, e
 	if start.IsZero() || !end.After(start) {
 		return Replay{}, fmt.Errorf("%w: decision training window", ErrInvalid)
 	}
+
 	return Replay{APIVersion: ReplayVersion, HoldoutStart: start.UTC(), HoldoutEnd: end.UTC(), Episodes: []ReplayEpisode{}}, nil
 }
 

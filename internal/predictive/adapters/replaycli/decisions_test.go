@@ -92,6 +92,23 @@ func TestDecisionsProduceCostsAndAbstentionWithoutTargetLabels(t *testing.T) {
 		!reflect.DeepEqual(report.Abstention, json.RawMessage(bytes.TrimSpace(expectedAbstention.Bytes()))) {
 		t.Fatalf("standalone decision evidence differs from replay decision evidence: %s", output)
 	}
+	assertEmptyTrainingFallback(t, directory, index, run)
+	if output, err := run(holdoutIndex); err == nil || len(output) != 0 {
+		t.Fatalf("training index with a target control was accepted: %s", output)
+	}
+	candidates[0]["outcome"] = "passed"
+	if output, err := run(trainingIndex); err == nil || len(output) != 0 {
+		t.Fatalf("target outcome was accepted: %s", output)
+	}
+	delete(candidates[0], "outcome")
+	candidates[0]["durationMs"] = "314"
+	if output, err := run(trainingIndex); err == nil || len(output) != 0 {
+		t.Fatalf("target duration was accepted: %s", output)
+	}
+}
+
+func assertEmptyTrainingFallback(t *testing.T, directory string, index contracts.PredictiveDatasetIndexV1, run func(string) ([]byte, error)) {
+	t.Helper()
 	index.Episodes = []contracts.PredictiveIndexEpisode{}
 	save(t, directory, "empty.json", index)
 	emptyIndex := filepath.Join(directory, "empty.json")
@@ -107,18 +124,6 @@ func TestDecisionsProduceCostsAndAbstentionWithoutTargetLabels(t *testing.T) {
 	var replay bytes.Buffer
 	if err := replaycli.Run([]string{"-index", emptyIndex}, &replay); err == nil || replay.Len() != 0 {
 		t.Fatalf("ordinary replay accepted an empty dataset: %v %s", err, replay.Bytes())
-	}
-	if output, err := run(holdoutIndex); err == nil || len(output) != 0 {
-		t.Fatalf("training index with a target control was accepted: %s", output)
-	}
-	candidates[0]["outcome"] = "passed"
-	if output, err := run(trainingIndex); err == nil || len(output) != 0 {
-		t.Fatalf("target outcome was accepted: %s", output)
-	}
-	delete(candidates[0], "outcome")
-	candidates[0]["durationMs"] = "314"
-	if output, err := run(trainingIndex); err == nil || len(output) != 0 {
-		t.Fatalf("target duration was accepted: %s", output)
 	}
 }
 

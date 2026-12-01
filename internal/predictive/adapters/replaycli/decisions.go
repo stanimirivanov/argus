@@ -128,6 +128,7 @@ func decisionEvidence(indexPath, constraintsPath string, targets []predictive.De
 		if err == nil {
 			changes[envelope.SHA256] = envelope.Observation.Change
 		}
+
 		return envelope, err
 	})
 	if err != nil {
