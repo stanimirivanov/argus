@@ -360,7 +360,7 @@ func digest(path string) (_ string, resultErr error) {
 func run() error {
 	offline := flag.Bool("replay", false, "read the pinned capture from stdin")
 	stagingEndpoint := flag.String("staging-endpoint", "", "record reader times for one disposable loopback staging traversal")
-	stagingReplayEndpoint := flag.String("staging-replay-endpoint", "", "replay one staging page through a loopback simulation using recorded times from stdin")
+	stagingReplayEndpoint := flag.String("staging-replay-endpoint", "", "replay a staging traversal through a loopback simulation using recorded times from stdin")
 	stagingVerify := flag.Bool("staging-verify", false, "verify one sanitized staging traversal from stdin")
 	stagingPages := flag.Int("staging-pages", 1, "expected complete staging catalog pages (1 or 3)")
 	base := flag.String("baseline", "", "disposable baseline test executable")
@@ -397,11 +397,11 @@ func runStagingMode(ctx context.Context, endpoint, replayEndpoint string, verify
 		return errors.New("staging requires a one-page or three-page catalog scenario")
 	}
 	if replayEndpoint != "" {
-		if endpoint != "" || verify || expectedPages != 1 {
-			return errors.New("select the single-page staging replay mode on its own")
+		if endpoint != "" || verify {
+			return errors.New("select the staging replay mode on its own")
 		}
 
-		return runStagingReplay(ctx, replayEndpoint, os.Stdin, os.Stdout)
+		return runStagingReplay(ctx, replayEndpoint, os.Stdin, os.Stdout, expectedPages)
 	}
 	if verify {
 		if endpoint != "" {
@@ -483,7 +483,7 @@ func writeCapture(path string, actual capture) error {
 var commandSpec = commandline.Spec{
 	Name:     "performance-catalog-pilot",
 	Role:     "run the registered Perfeng catalog assertion and its offline replay",
-	Synopsis: "performance-catalog-pilot [--replay | --staging-endpoint URL [--staging-pages N] | --staging-verify [--staging-pages N] | --staging-replay-endpoint URL | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
+	Synopsis: "performance-catalog-pilot [--replay | --staging-endpoint URL [--staging-pages N] | --staging-verify [--staging-pages N] | --staging-replay-endpoint URL [--staging-pages N] | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
 }
 
 func main() {

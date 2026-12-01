@@ -209,3 +209,10 @@ Release Verification pins the runner binary from capture and verifies the
 replay bundle. Fresh captures use the HTTP replay mode. Earlier single-page
 captures use their exact pinned runner's `--staging-verify` mode with the
 verified response fetched from Microcks and the original clock readings.
+
+For the paired comparison, add `--staging-pages 3` to
+`--staging-replay-endpoint` on both multi-page traversals. The complete
+baseline uses both recorded times. The known candidate stops after page two
+and replays the single validation time, returning a completed rejection only
+when both observed pages are valid evidence and the reader returns no catalog.
+Both single-page controls use the default mode.
