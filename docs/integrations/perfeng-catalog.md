@@ -184,3 +184,12 @@ Its pre-persistence check invokes `--staging-verify` with the sanitized response
 and those times on standard input. This mode exercises the same reader and
 assertion with a closed transport. Standard input accepts one JSON fixture up
 to 3 MiB, including JSON whitespace, with a response body up to 2 MiB.
+
+Use `--staging-pages 3` for the paired pagination capture. The real reader
+accepts the complete three-page snapshot only when the checkout smoke profile
+and its approved baseline are on the final page. If the second page ends the
+chain while declaring three, a completed rejection means the reader returned
+no catalog. This case records the validation time alone. An interrupted,
+expired, or mixed traversal gives no verified finding. The in-memory verifier
+accepts the aliased exchanges and the clock times that the reader reached.
+The default one-page staging invocation retains its existing input and output.
