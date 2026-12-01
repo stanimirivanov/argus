@@ -174,3 +174,13 @@ revision with the published provider detail URL and the reviewed Release
 Verification commit. The provider detail pins the exact runner binary and
 capture digest. The offline result preserves the linked live finding even
 when the capture cannot be replayed.
+
+For the M3 single-page staging capture, point `--staging-endpoint` at the
+local recorder and supply the dedicated synthetic credential in
+`ARGUS_CATALOG_STAGING_TOKEN`. The runner emits only the single-page assertion
+observation and the instants the reader used for catalog validation and its
+final freshness check. Release Verification owns the sanitized HTTP capture.
+Its pre-persistence check invokes `--staging-verify` with the sanitized response
+and those times on standard input. This mode exercises the same reader and
+assertion with a closed transport. Standard input accepts one JSON fixture up
+to 3 MiB, including JSON whitespace, with a response body up to 2 MiB.

@@ -81,10 +81,21 @@ type catalogPage struct {
 func inspect(ctx context.Context, endpoint string, transport http.RoundTripper, trace *[]exchange, single bool) (observation, error) {
 	source := cataloghttp.Source{
 		Endpoint: endpoint, Token: fixtureToken, Client: &http.Client{Transport: transport},
-		Clock: func() time.Time { return fixtureClock },
-		Expected: perfeng.Expectations{Issuer: "https://provider.example/identity", PrincipalIssuer: "https://auth.example/tenant",
-			PrincipalID: "argus-service", ProducerID: "perfeng-control-plane", ProducerVersion: "1.0.0"},
+		Clock:    func() time.Time { return fixtureClock },
+		Expected: fixtureExpectations(),
 	}
+
+	return inspectSource(ctx, source, trace, single)
+}
+
+func fixtureExpectations() perfeng.Expectations {
+	return perfeng.Expectations{
+		Issuer: "https://provider.example/identity", PrincipalIssuer: "https://auth.example/tenant",
+		PrincipalID: "argus-service", ProducerID: "perfeng-control-plane", ProducerVersion: "1.0.0",
+	}
+}
+
+func inspectSource(ctx context.Context, source cataloghttp.Source, trace *[]exchange, single bool) (observation, error) {
 	pages, err := source.Fetch(ctx)
 	if err != nil {
 		// The reader must reject the entire response. Transport failure,
@@ -341,6 +352,8 @@ func digest(path string) (_ string, resultErr error) {
 
 func run() error {
 	offline := flag.Bool("replay", false, "read the pinned capture from stdin")
+	stagingEndpoint := flag.String("staging-endpoint", "", "record reader times for one disposable loopback staging traversal")
+	stagingVerify := flag.Bool("staging-verify", false, "verify one sanitized single-page staging response from stdin")
 	base := flag.String("baseline", "", "disposable baseline test executable")
 	head := flag.String("candidate", "", "disposable candidate test executable")
 	single := flag.Bool("single-page", false, "exercise the passing single-page control")
@@ -349,6 +362,16 @@ func run() error {
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
+	if *stagingVerify || *stagingEndpoint != "" {
+		if *offline || *base != "" || *head != "" || *single || *seed != "" || *capturePath != "" || (*stagingVerify && *stagingEndpoint != "") || flag.NArg() != 0 {
+			return errors.New("select exactly one staging pilot mode")
+		}
+		if *stagingVerify {
+			return verifyStaging(ctx, os.Stdin, os.Stdout)
+		}
+
+		return runStaging(ctx, *stagingEndpoint, os.Getenv("ARGUS_CATALOG_STAGING_TOKEN"), os.Stdout)
+	}
 	if *offline {
 		var data capture
 		d := json.NewDecoder(io.LimitReader(os.Stdin, 8<<20))
@@ -432,7 +455,7 @@ func writeCapture(path string, actual capture) error {
 var commandSpec = commandline.Spec{
 	Name:     "performance-catalog-pilot",
 	Role:     "run the registered Perfeng catalog assertion and its offline replay",
-	Synopsis: "performance-catalog-pilot [--replay | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
+	Synopsis: "performance-catalog-pilot [--replay | --staging-endpoint URL | --staging-verify | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
 }
 
 func main() {
