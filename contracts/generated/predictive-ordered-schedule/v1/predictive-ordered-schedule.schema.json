@@ -1,0 +1,121 @@
+{
+  "$id": "https://argus.dev/contracts/predictive-ordered-schedule/v1/schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/PredictiveOrderedScheduleV1",
+  "$defs": {
+    "PredictiveOrderedScheduleV1": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "argus.dev/predictive-ordered-schedule/v1"
+              ]
+            }
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "portfolio",
+            "full-control",
+            "required-over-budget",
+            "overhead-over-budget"
+          ]
+        },
+        "fallbackReason": {
+          "type": "string",
+          "enum": [
+            "abstention",
+            "optimizer-limit"
+          ]
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 10000
+        },
+        "requiredIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 10000
+        },
+        "omittedIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 10000
+        },
+        "selected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "required",
+                  "dependency",
+                  "ranked",
+                  "fallback"
+                ]
+              },
+              "startMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "reason",
+              "startMs",
+              "endMs"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 10000
+        },
+        "estimatedDurationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "overBudget": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "mode",
+        "order",
+        "requiredIds",
+        "omittedIds",
+        "selected",
+        "estimatedDurationMs",
+        "overBudget"
+      ],
+      "additionalProperties": false,
+      "title": "Argus predictive ordered schedule v1"
+    }
+  }
+}

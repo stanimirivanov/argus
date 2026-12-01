@@ -72,9 +72,10 @@ type portfolioBuilder struct {
 	selected, used, covered map[string]bool
 	metadata                map[string]EvaluationTest
 	work, limit             int
+	overheadMS              int64
 }
 
-func scheduleStage(stage StageCost, gate AbstentionEpisode, metadata []EvaluationTest, budget int64, limit int) PortfolioEpisode {
+func newPortfolioBuilder(stage StageCost, metadata []EvaluationTest, limit int) portfolioBuilder {
 	b := portfolioBuilder{entry: PortfolioEpisode{ID: stage.EpisodeID, Mode: "portfolio", RequiredTestIDs: []string{},
 		OmittedTestIDs: []string{}, CoveredCapabilities: []string{}, Selected: []ScheduledTest{}},
 		tests: map[string]TestCost{}, environments: map[string]EnvironmentCost{}, selected: map[string]bool{},
@@ -88,6 +89,12 @@ func scheduleStage(stage StageCost, gate AbstentionEpisode, metadata []Evaluatio
 	for _, test := range metadata {
 		b.metadata[test.ID] = test
 	}
+
+	return b
+}
+
+func scheduleStage(stage StageCost, gate AbstentionEpisode, metadata []EvaluationTest, budget int64, limit int) PortfolioEpisode {
+	b := newPortfolioBuilder(stage, metadata, limit)
 	if gate.Mode != "eligible" {
 		return b.fullControl(stage, budget, "abstention")
 	}
@@ -270,7 +277,7 @@ func (b *portfolioBuilder) admit(ids []string, root, reason string) {
 }
 
 func (b *portfolioBuilder) fullControl(stage StageCost, budget int64, reason string) PortfolioEpisode {
-	b.entry = PortfolioEpisode{ID: stage.EpisodeID, Mode: "full-control", FallbackReason: reason,
+	b.entry = PortfolioEpisode{ID: stage.EpisodeID, Mode: "full-control", FallbackReason: reason, EstimatedDurationMS: b.overheadMS,
 		RequiredTestIDs: []string{}, OmittedTestIDs: []string{}, CoveredCapabilities: []string{}, Selected: []ScheduledTest{}}
 	b.selected, b.used = map[string]bool{}, map[string]bool{}
 	for _, test := range stage.Tests {

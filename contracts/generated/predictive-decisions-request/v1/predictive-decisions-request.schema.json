@@ -1,0 +1,105 @@
+{
+  "$id": "https://argus.dev/contracts/predictive-decisions-request/v1/schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/PredictiveDecisionsRequestV1",
+  "$defs": {
+    "LocalKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z][a-z0-9._-]*$",
+      "description": "A stable, repository-declared key. It is scoped by its containing repository or parent declaration."
+    },
+    "PredictiveDecisionsRequestV1": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "argus.dev/predictive-decisions-request/v1"
+              ]
+            }
+          ]
+        },
+        "episodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/LocalKey"
+              },
+              "featureCutoffAt": {
+                "type": "string"
+              },
+              "sourcePullKey": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "candidates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "repositoryKey": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "family": {
+                      "type": "string",
+                      "enum": [
+                        "functional-api",
+                        "functional-ui"
+                      ]
+                    },
+                    "environment": {
+                      "$ref": "#/$defs/LocalKey"
+                    },
+                    "decision": {
+                      "type": "string",
+                      "enum": [
+                        "RUN_REQUIRED",
+                        "SKIP_FOR_NOW"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "repositoryKey",
+                    "family",
+                    "environment",
+                    "decision"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "maxItems": 10000
+              }
+            },
+            "required": [
+              "id",
+              "featureCutoffAt",
+              "sourcePullKey",
+              "candidates"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 1000
+        }
+      },
+      "required": [
+        "apiVersion",
+        "episodes"
+      ],
+      "additionalProperties": false,
+      "title": "Argus predictive decisions request v1"
+    }
+  }
+}
