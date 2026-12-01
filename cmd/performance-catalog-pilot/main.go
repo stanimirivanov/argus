@@ -360,6 +360,7 @@ func digest(path string) (_ string, resultErr error) {
 func run() error {
 	offline := flag.Bool("replay", false, "read the pinned capture from stdin")
 	stagingEndpoint := flag.String("staging-endpoint", "", "record reader times for one disposable loopback staging traversal")
+	stagingReplayEndpoint := flag.String("staging-replay-endpoint", "", "replay one staging page through a loopback simulation using recorded times from stdin")
 	stagingVerify := flag.Bool("staging-verify", false, "verify one sanitized staging traversal from stdin")
 	stagingPages := flag.Int("staging-pages", 1, "expected complete staging catalog pages (1 or 3)")
 	base := flag.String("baseline", "", "disposable baseline test executable")
@@ -370,18 +371,12 @@ func run() error {
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
-	if *stagingVerify || *stagingEndpoint != "" || *stagingPages != 1 {
-		if *offline || *base != "" || *head != "" || *single || *seed != "" || *capturePath != "" || (*stagingVerify && *stagingEndpoint != "") || flag.NArg() != 0 {
+	if *stagingVerify || *stagingEndpoint != "" || *stagingReplayEndpoint != "" || *stagingPages != 1 {
+		if *offline || *base != "" || *head != "" || *single || *seed != "" || *capturePath != "" || flag.NArg() != 0 {
 			return errors.New("select exactly one staging pilot mode")
 		}
-		if *stagingPages != 1 && *stagingPages != 3 {
-			return errors.New("staging requires a one-page or three-page catalog scenario")
-		}
-		if *stagingVerify {
-			return verifyStaging(ctx, os.Stdin, os.Stdout, *stagingPages)
-		}
 
-		return runStaging(ctx, *stagingEndpoint, os.Getenv("ARGUS_CATALOG_STAGING_TOKEN"), os.Stdout, *stagingPages)
+		return runStagingMode(ctx, *stagingEndpoint, *stagingReplayEndpoint, *stagingVerify, *stagingPages)
 	}
 	if *offline {
 		var data capture
@@ -395,6 +390,28 @@ func run() error {
 	}
 
 	return runLive(ctx, *base, *head, *seed, *capturePath, *single)
+}
+
+func runStagingMode(ctx context.Context, endpoint, replayEndpoint string, verify bool, expectedPages int) error {
+	if expectedPages != 1 && expectedPages != 3 {
+		return errors.New("staging requires a one-page or three-page catalog scenario")
+	}
+	if replayEndpoint != "" {
+		if endpoint != "" || verify || expectedPages != 1 {
+			return errors.New("select the single-page staging replay mode on its own")
+		}
+
+		return runStagingReplay(ctx, replayEndpoint, os.Stdin, os.Stdout)
+	}
+	if verify {
+		if endpoint != "" {
+			return errors.New("select exactly one staging pilot mode")
+		}
+
+		return verifyStaging(ctx, os.Stdin, os.Stdout, expectedPages)
+	}
+
+	return runStaging(ctx, endpoint, os.Getenv("ARGUS_CATALOG_STAGING_TOKEN"), os.Stdout, expectedPages)
 }
 
 func runLive(ctx context.Context, baseline, candidate, seed, capturePath string, single bool) error {
@@ -466,7 +483,7 @@ func writeCapture(path string, actual capture) error {
 var commandSpec = commandline.Spec{
 	Name:     "performance-catalog-pilot",
 	Role:     "run the registered Perfeng catalog assertion and its offline replay",
-	Synopsis: "performance-catalog-pilot [--replay | --staging-endpoint URL [--staging-pages N] | --staging-verify [--staging-pages N] | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
+	Synopsis: "performance-catalog-pilot [--replay | --staging-endpoint URL [--staging-pages N] | --staging-verify [--staging-pages N] | --staging-replay-endpoint URL | --baseline PATH --candidate PATH --seed PATH [--single-page] [--capture PATH]]",
 }
 
 func main() {

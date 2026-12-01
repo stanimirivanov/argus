@@ -193,3 +193,12 @@ no catalog. This case records the validation time alone. An interrupted,
 expired, or mixed traversal gives no verified finding. The in-memory verifier
 accepts the aliased exchanges and the clock times that the reader reached.
 The default one-page staging invocation retains its existing input and output.
+
+For Release Verification's single-page Microcks replay, use
+`--staging-replay-endpoint` with the isolated loopback simulation URL and its
+recorded `validationTimes` on standard input. The existing HTTP reader
+fetches the catalog from that endpoint and applies the same assertion, using
+the recorded validation instant and then the recorded final freshness
+instant. Release Verification pins the runner binary and verifies the replay
+bundle. Capture with that same replay-capable runner to obtain a matching
+binary identity.

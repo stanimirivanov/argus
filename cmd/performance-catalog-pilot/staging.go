@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/stanimirivanov/argus/internal/performance/adapters/cataloghttp"
@@ -94,16 +95,7 @@ func verifyStaging(ctx context.Context, input io.Reader, output io.Writer, expec
 		Token:    fixtureToken,
 		Expected: fixtureExpectations(),
 		Client:   &http.Client{Transport: recordCatalog(transport, &observed)},
-		Clock: func() time.Time {
-			index := len(result.ValidationTimes)
-			if index >= len(fixture.ValidationTimes) {
-				return time.Time{}
-			}
-			now := fixture.ValidationTimes[index]
-			result.ValidationTimes = append(result.ValidationTimes, now)
-
-			return now
-		},
+		Clock:    stagingClock(fixture.ValidationTimes, &result),
 	}
 	if err := observeStaging(ctx, source, &observed, &result, expectedPages); err != nil {
 		return err
@@ -115,14 +107,64 @@ func verifyStaging(ctx context.Context, input io.Reader, output io.Writer, expec
 	return json.NewEncoder(output).Encode(result)
 }
 
-func readStagingFixture(input io.Reader, expectedPages int) (stagingFixture, error) {
-	var fixture stagingFixture
-	// Read one extra byte to distinguish actual EOF from a longer stream with
-	// a valid prefix.
-	wire := &io.LimitedReader{R: input, N: stagingFixtureLimit + 1}
+// runStagingReplay routes the existing assertion through an isolated HTTP
+// simulation. The runner receives only the recorded clock evidence on stdin.
+func runStagingReplay(ctx context.Context, endpoint string, input io.Reader, output io.Writer) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !strings.HasSuffix(u.EscapedPath(), catalogPath) {
+		return errors.New("staging replay requires a disposable loopback catalog endpoint")
+	}
+	var clock struct {
+		ValidationTimes []time.Time `json:"validationTimes"`
+	}
+	if !decodeStagingInput(input, 4096, &clock) || len(clock.ValidationTimes) != 2 || clock.ValidationTimes[0].IsZero() ||
+		clock.ValidationTimes[1].Before(clock.ValidationTimes[0]) {
+		return errors.New("invalid staging replay clock evidence")
+	}
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	result := stagingObservation{}
+	var observed []exchange
+	source := cataloghttp.Source{
+		Endpoint: endpoint,
+		Token:    fixtureToken,
+		Expected: fixtureExpectations(),
+		Client:   &http.Client{Transport: recordCatalog(transport, &observed)},
+		Clock:    stagingClock(clock.ValidationTimes, &result),
+	}
+	if err := observeStaging(ctx, source, &observed, &result, 1); err != nil {
+		return err
+	}
+
+	return json.NewEncoder(output).Encode(result)
+}
+
+func stagingClock(times []time.Time, result *stagingObservation) func() time.Time {
+	return func() time.Time {
+		index := len(result.ValidationTimes)
+		if index >= len(times) {
+			return time.Time{}
+		}
+		now := times[index]
+		result.ValidationTimes = append(result.ValidationTimes, now)
+
+		return now
+	}
+}
+
+func decodeStagingInput(input io.Reader, limit int64, destination any) bool {
+	// Detect a longer stream with a valid prefix before accepting EOF.
+	wire := &io.LimitedReader{R: input, N: limit + 1}
 	decoder := json.NewDecoder(wire)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&fixture); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || wire.N == 0 {
+
+	return decoder.Decode(destination) == nil && decoder.Decode(new(json.RawMessage)) == io.EOF && wire.N != 0
+}
+
+func readStagingFixture(input io.Reader, expectedPages int) (stagingFixture, error) {
+	var fixture stagingFixture
+	if !decodeStagingInput(input, stagingFixtureLimit, &fixture) {
 		return stagingFixture{}, errors.New("invalid sanitized staging fixture")
 	}
 	if expectedPages == 1 && fixture.Exchanges == nil {
