@@ -133,8 +133,9 @@ func runStagingReplay(ctx context.Context, endpoint string, input io.Reader, out
 		Client:   &http.Client{Transport: recordCatalog(transport, &observed)},
 		Clock:    stagingClock(clock.ValidationTimes, &result),
 	}
-	if err := observeStaging(ctx, source, &observed, &result, 1); err != nil {
-		return err
+	result.Observation, err = inspectSource(ctx, source, &observed, 1)
+	if err != nil || ctx.Err() != nil || len(result.ValidationTimes) != len(clock.ValidationTimes) {
+		return errors.New("staging catalog observation is unverified")
 	}
 
 	return json.NewEncoder(output).Encode(result)

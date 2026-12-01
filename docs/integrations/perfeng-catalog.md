@@ -199,6 +199,13 @@ For Release Verification's single-page Microcks replay, use
 recorded `validationTimes` on standard input. The existing HTTP reader
 fetches the catalog from that endpoint and applies the same assertion, using
 the recorded validation instant and then the recorded final freshness
-instant. Release Verification pins the runner binary and verifies the replay
-bundle. Capture with that same replay-capable runner to obtain a matching
-binary identity.
+instant. Replay emits the assertion outcome after a completed read that used
+both recorded times, including a failed assertion when the accepted catalog
+lacks the pinned profile or approved baseline. A reader error or unused clock
+evidence makes the replay incomplete. The capture and pre-persistence check
+still require a passing single-page assertion.
+
+Release Verification pins the runner binary from capture and verifies the
+replay bundle. Fresh captures use the HTTP replay mode. Earlier single-page
+captures use their exact pinned runner's `--staging-verify` mode with the
+verified response fetched from Microcks and the original clock readings.
