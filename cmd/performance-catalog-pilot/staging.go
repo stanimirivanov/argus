@@ -25,6 +25,8 @@ type stagingFixture struct {
 	ValidationTimes []time.Time     `json:"validationTimes"`
 }
 
+const stagingFixtureLimit = 3 << 20
+
 func runStaging(ctx context.Context, endpoint, token string, output io.Writer) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != catalogPath ||
@@ -53,11 +55,14 @@ func runStaging(ctx context.Context, endpoint, token string, output io.Writer) e
 
 func verifyStaging(ctx context.Context, input io.Reader, output io.Writer) error {
 	var fixture stagingFixture
-	decoder := json.NewDecoder(io.LimitReader(input, 3<<20))
+	// Read one extra byte so the decoder's end-of-input check can distinguish
+	// actual EOF from a longer stream with a valid prefix.
+	wire := &io.LimitedReader{R: input, N: stagingFixtureLimit + 1}
+	decoder := json.NewDecoder(wire)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&fixture); err != nil || len(fixture.Response) == 0 || len(fixture.Response) > 2<<20 ||
 		len(fixture.ValidationTimes) != 2 || fixture.ValidationTimes[0].IsZero() ||
-		fixture.ValidationTimes[1].Before(fixture.ValidationTimes[0]) || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		fixture.ValidationTimes[1].Before(fixture.ValidationTimes[0]) || decoder.Decode(new(json.RawMessage)) != io.EOF || wire.N == 0 {
 		return errors.New("invalid sanitized staging fixture")
 	}
 
