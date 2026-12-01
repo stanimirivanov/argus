@@ -124,33 +124,48 @@ func CalibrateRanking(replay Replay, archive map[string][]EvaluationTest) (Calib
 	if err := validateCalibrationCoordinates(replay, archive); err != nil {
 		return CalibrationReport{}, err
 	}
-	episodes, err := eligibleTrainingEpisodes(replay, archive)
+	fit, err := fitCalibration(replay, archive)
 	if err != nil {
 		return CalibrationReport{}, err
 	}
+	fit.report.Episodes, fit.report.Quality = evaluateCalibration(replay, archive, fit)
+
+	return fit.report, nil
+}
+
+type calibrationFit struct {
+	report  CalibrationReport
+	history map[string]rankingHistory
+	samples map[cohortKey][]calibrationSample
+}
+
+func fitCalibration(replay Replay, archive map[string][]EvaluationTest) (calibrationFit, error) {
+	episodes, err := eligibleTrainingEpisodes(replay, archive)
+	if err != nil {
+		return calibrationFit{}, err
+	}
 	if len(episodes) < 3 {
-		return CalibrationReport{}, fmt.Errorf("%w: at least three training episodes required for calibration", ErrInvalid)
+		return calibrationFit{}, fmt.Errorf("%w: at least three training episodes required for calibration", ErrInvalid)
 	}
 	rows, history, err := causalTrainingRows(replay, archive)
 	if err != nil {
-		return CalibrationReport{}, err
+		return calibrationFit{}, err
 	}
 	report, fitIDs := calibrationSplit(replay, episodes)
 	fitRows, calibrationRows := splitTrainingRows(rows, fitIDs)
 	report.Model, err = fitRanking(fitRows)
 	if err != nil {
-		return CalibrationReport{}, err
+		return calibrationFit{}, err
 	}
 	globalSamples, samplesByCohort := scoreCalibrationRows(calibrationRows, report.Model)
 	curve, supported := fitCalibrationCurve(globalSamples)
 	if !supported {
-		return CalibrationReport{}, fmt.Errorf("%w: insufficient global calibration controls", ErrInvalid)
+		return calibrationFit{}, fmt.Errorf("%w: insufficient global calibration controls", ErrInvalid)
 	}
 	report.GlobalCurve = curve
 	report.Cohorts = calibrationCohorts(replay, archive, samplesByCohort)
-	report.Episodes, report.Quality = evaluateCalibration(replay, archive, history, report.Model, curve, report.Cohorts)
 
-	return report, nil
+	return calibrationFit{report: report, history: history, samples: samplesByCohort}, nil
 }
 
 func validateCalibrationCoordinates(replay Replay, archive map[string][]EvaluationTest) error {
@@ -297,12 +312,38 @@ func sortCohorts(keys []cohortKey) {
 	})
 }
 
-func evaluateCalibration(replay Replay, archive map[string][]EvaluationTest, history map[string]rankingHistory,
-	model RankingModel, global CalibrationCurve, cohorts []CalibrationCohort) ([]CalibrationEpisode, []CalibrationQuality) {
-	byCohort := make(map[cohortKey]CalibrationCohort, len(cohorts))
-	for _, cohort := range cohorts {
+func (fit calibrationFit) cohortsByKey() map[cohortKey]CalibrationCohort {
+	byCohort := make(map[cohortKey]CalibrationCohort, len(fit.report.Cohorts))
+	for _, cohort := range fit.report.Cohorts {
 		byCohort[cohortKey{cohort.RepositoryKey, cohort.Family}] = cohort
 	}
+
+	return byCohort
+}
+
+func (fit calibrationFit) predict(tests []EvaluationTest, cohorts map[cohortKey]CalibrationCohort) []CalibratedTest {
+	byID := make(map[string]cohortKey, len(tests))
+	for _, test := range tests {
+		byID[test.ID] = cohortKey{test.RepositoryKey, test.Family}
+	}
+	predictions := make([]CalibratedTest, 0, len(tests))
+	for _, ranked := range scoreHoldout(tests, fit.history, fit.report.Model) {
+		key := byID[ranked.ID]
+		cohort := cohorts[key]
+		curve := fit.report.GlobalCurve
+		if cohort.Curve != nil {
+			curve = *cohort.Curve
+		}
+		predictions = append(predictions, CalibratedTest{ID: ranked.ID, RepositoryKey: key.RepositoryKey,
+			Family: key.Family, RiskScore: ranked.RiskScore, RawProbability: sigmoid(ranked.RiskScore),
+			Probability: curve.probability(ranked.RiskScore), Source: cohort.Source})
+	}
+
+	return predictions
+}
+
+func evaluateCalibration(replay Replay, archive map[string][]EvaluationTest, fit calibrationFit) ([]CalibrationEpisode, []CalibrationQuality) {
+	cohorts := fit.cohortsByKey()
 	qualitySamples := map[cohortKey][]CalibratedTest{}
 	episodes := make([]CalibrationEpisode, 0, replay.HoldoutCount)
 	for _, episode := range replay.Episodes {
@@ -310,29 +351,21 @@ func evaluateCalibration(replay Replay, archive map[string][]EvaluationTest, his
 			continue
 		}
 		tests := archive[episode.ID]
-		byID := make(map[string]EvaluationTest, len(tests))
+		failed := make(map[string]bool, len(tests))
 		for _, test := range tests {
-			byID[test.ID] = test
+			failed[test.ID] = test.Outcome == execution.TestFailed
 		}
-		entry := CalibrationEpisode{ID: episode.ID, Predictions: make([]CalibratedTest, 0, len(tests))}
-		for _, ranked := range scoreHoldout(tests, history, model) {
-			test := byID[ranked.ID]
-			key := cohortKey{test.RepositoryKey, test.Family}
-			cohort := byCohort[key]
-			curve := global
-			if cohort.Curve != nil {
-				curve = *cohort.Curve
-			}
-			prediction := CalibratedTest{ID: ranked.ID, RepositoryKey: key.RepositoryKey, Family: key.Family,
-				RiskScore: ranked.RiskScore, RawProbability: sigmoid(ranked.RiskScore),
-				Probability: curve.probability(ranked.RiskScore), Source: cohort.Source,
-				Failed: test.Outcome == execution.TestFailed}
-			entry.Predictions = append(entry.Predictions, prediction)
-			qualitySamples[cohortKey{}] = append(qualitySamples[cohortKey{}], prediction)
-			qualitySamples[key] = append(qualitySamples[key], prediction)
+		predictions := fit.predict(tests, cohorts)
+		for index := range predictions {
+			prediction := &predictions[index]
+			prediction.Failed = failed[prediction.ID]
+			key := cohortKey{prediction.RepositoryKey, prediction.Family}
+			qualitySamples[cohortKey{}] = append(qualitySamples[cohortKey{}], *prediction)
+			qualitySamples[key] = append(qualitySamples[key], *prediction)
 		}
-		episodes = append(episodes, entry)
+		episodes = append(episodes, CalibrationEpisode{ID: episode.ID, Predictions: predictions})
 	}
+
 	keys := make([]cohortKey, 0, len(qualitySamples))
 	for key := range qualitySamples {
 		keys = append(keys, key)

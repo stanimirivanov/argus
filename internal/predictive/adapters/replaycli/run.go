@@ -61,17 +61,35 @@ func loadDataset(indexPath string, includeTests bool) (predictive.Replay, map[st
 	if err != nil {
 		return predictive.Replay{}, nil, err
 	}
+	start, end, err := replayWindow(index)
+	if err != nil {
+		return predictive.Replay{}, nil, err
+	}
+	episodes, archive, err := loadDatasetEpisodes(indexPath, index, includeTests, readObservation)
+	if err != nil {
+		return predictive.Replay{}, nil, err
+	}
+	replay, err := predictive.BuildReplay(episodes, start, end)
+
+	return replay, archive, err
+}
+
+func replayWindow(index contracts.PredictiveDatasetIndexV1) (time.Time, time.Time, error) {
 	start, err := time.Parse(time.RFC3339Nano, index.HoldoutStart)
 	if err != nil {
-		return predictive.Replay{}, nil, err
+		return time.Time{}, time.Time{}, err
 	}
 	end, err := time.Parse(time.RFC3339Nano, index.HoldoutEnd)
-	if err != nil {
-		return predictive.Replay{}, nil, err
-	}
+
+	return start, end, err
+}
+
+type observationReader func(root, name string) (contracts.PredictiveObservationEnvelopeV1, error)
+
+func loadDatasetEpisodes(indexPath string, index contracts.PredictiveDatasetIndexV1, includeTests bool, read observationReader) ([]predictive.Episode, map[string][]predictive.EvaluationTest, error) {
 	root, err := filepath.EvalSymlinks(filepath.Dir(indexPath))
 	if err != nil {
-		return predictive.Replay{}, nil, err
+		return nil, nil, err
 	}
 	episodes := make([]predictive.Episode, 0, len(index.Episodes))
 	archive := make(map[string][]predictive.EvaluationTest, len(index.Episodes))
@@ -80,32 +98,28 @@ func loadDataset(indexPath string, includeTests bool) (predictive.Replay, map[st
 	for _, declaration := range index.Episodes {
 		count += len(declaration.Observations)
 		if count > maxObservations {
-			return predictive.Replay{}, nil, fmt.Errorf("dataset exceeds %d observations", maxObservations)
+			return nil, nil, fmt.Errorf("dataset exceeds %d observations", maxObservations)
 		}
-		episode, tests, err := loadEpisode(root, declaration, includeTests)
+		episode, tests, err := loadEpisode(root, declaration, includeTests, read)
 		if err != nil {
-			return predictive.Replay{}, nil, fmt.Errorf("episode %s: %w", declaration.ID, err)
+			return nil, nil, fmt.Errorf("episode %s: %w", declaration.ID, err)
 		}
 		testCount += len(tests)
 		if includeTests && (testCount > 100000 || len(tests) > 10000) {
-			return predictive.Replay{}, nil, fmt.Errorf("dataset exceeds baseline test limit")
+			return nil, nil, fmt.Errorf("dataset exceeds baseline test limit")
 		}
 		episodes = append(episodes, episode)
 		archive[declaration.ID] = tests
 	}
-	replay, err := predictive.BuildReplay(episodes, start, end)
-	if err != nil {
-		return predictive.Replay{}, nil, err
-	}
 
-	return replay, archive, nil
+	return episodes, archive, nil
 }
 
-func loadEpisode(root string, declaration contracts.PredictiveIndexEpisode, includeTests bool) (predictive.Episode, []predictive.EvaluationTest, error) {
+func loadEpisode(root string, declaration contracts.PredictiveIndexEpisode, includeTests bool, read observationReader) (predictive.Episode, []predictive.EvaluationTest, error) {
 	episode := predictive.Episode{ID: declaration.ID, Groups: make([]predictive.GroupReference, 0, len(declaration.Observations))}
 	var tests []predictive.EvaluationTest
 	for _, name := range declaration.Observations {
-		envelope, err := readObservation(root, name)
+		envelope, err := read(root, name)
 		if err != nil {
 			return predictive.Episode{}, nil, err
 		}
@@ -133,16 +147,21 @@ func loadEpisode(root string, declaration contracts.PredictiveIndexEpisode, incl
 }
 
 func readObservation(root, name string) (contracts.PredictiveObservationEnvelopeV1, error) {
-	path, err := containedPath(root, name)
-	if err != nil {
-		return contracts.PredictiveObservationEnvelopeV1{}, err
-	}
-	data, err := readBounded(path, maxObservationBytes)
+	data, err := readObservationData(root, name)
 	if err != nil {
 		return contracts.PredictiveObservationEnvelopeV1{}, err
 	}
 
 	return contracts.DecodePredictiveObservationEnvelopeV1(data)
+}
+
+func readObservationData(root, name string) ([]byte, error) {
+	path, err := containedPath(root, name)
+	if err != nil {
+		return nil, err
+	}
+
+	return readBounded(path, maxObservationBytes)
 }
 
 func appendEvaluationTests(tests []predictive.EvaluationTest, observation contracts.PredictiveObservationV1, completedAt time.Time) ([]predictive.EvaluationTest, error) {
@@ -213,13 +232,7 @@ func importObservation(envelope contracts.PredictiveObservationEnvelopeV1) (pred
 	if err != nil {
 		return predictive.Episode{}, predictive.GroupReference{}, err
 	}
-	sourcePullKey, err := digest(struct {
-		Provider             string
-		Host                 string
-		ProviderRepositoryID string
-		Number               int
-	}{doc.Change.SourceRepository.Provider, doc.Change.SourceRepository.Host,
-		doc.Change.SourceRepository.ProviderRepositoryID, doc.Change.PullRequest.Number})
+	sourcePullKey, err := sourcePullIdentity(doc.Change)
 	if err != nil {
 		return predictive.Episode{}, predictive.GroupReference{}, err
 	}
@@ -249,6 +262,16 @@ func importObservation(envelope contracts.PredictiveObservationEnvelopeV1) (pred
 		ControlAttemptID: doc.ControlAttemptID, ControlStartedAt: started, ControlCompletedAt: completed}
 
 	return episode, group, nil
+}
+
+func sourcePullIdentity(change contracts.ManifestChangeReference) (string, error) {
+	return digest(struct {
+		Provider             string
+		Host                 string
+		ProviderRepositoryID string
+		Number               int
+	}{change.SourceRepository.Provider, change.SourceRepository.Host,
+		change.SourceRepository.ProviderRepositoryID, change.PullRequest.Number})
 }
 
 func digest(value any) (string, error) {

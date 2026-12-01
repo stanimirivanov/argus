@@ -92,6 +92,11 @@ func EstimateStageCost(replay Replay, archive map[string][]EvaluationTest, const
 	if err := validateEvaluationArchive(replay, archive); err != nil {
 		return StageCostReport{}, err
 	}
+
+	return estimateStageCost(replay, archive, constraints)
+}
+
+func estimateStageCost(replay Replay, archive map[string][]EvaluationTest, constraints StageConstraints) (StageCostReport, error) {
 	history, err := costHistory(replay, archive)
 	if err != nil {
 		return StageCostReport{}, err

@@ -2,6 +2,7 @@ package predictive
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 )
 
@@ -57,47 +58,45 @@ type AbstentionReport struct {
 // no completed prior control, no local cohort curve, or thin calibration-bin
 // support. A single refusal requires the entire episode's full control set.
 func EvaluateAbstention(replay Replay, archive map[string][]EvaluationTest) (AbstentionReport, error) {
-	calibration, err := CalibrateRanking(replay, archive)
-	if err != nil {
-		if !errors.Is(err, ErrInvalid) || replay.APIVersion != ReplayVersion || replay.HoldoutCount == 0 {
-			return AbstentionReport{}, err
-		}
-		if validationErr := validateEvaluationArchive(replay, archive); validationErr != nil {
-			return AbstentionReport{}, validationErr
-		}
-		if validationErr := validateCalibrationCoordinates(replay, archive); validationErr != nil {
-			return AbstentionReport{}, validationErr
-		}
+	if replay.APIVersion != ReplayVersion || replay.HoldoutCount == 0 {
+		return AbstentionReport{}, fmt.Errorf("%w: calibration replay", ErrInvalid)
+	}
+	if err := validateEvaluationArchive(replay, archive); err != nil {
+		return AbstentionReport{}, err
+	}
 
+	return assessAbstention(replay, archive)
+}
+
+func assessAbstention(replay Replay, archive map[string][]EvaluationTest) (AbstentionReport, error) {
+	if err := validateCalibrationCoordinates(replay, archive); err != nil {
+		return AbstentionReport{}, err
+	}
+	fit, err := fitCalibration(replay, archive)
+	if errors.Is(err, ErrInvalid) {
 		return unavailableAbstention(replay, archive), nil
 	}
-	rows, history, err := causalTrainingRows(replay, archive)
 	if err != nil {
 		return AbstentionReport{}, err
 	}
-	fitIDs := make(map[string]bool, len(calibration.FitEpisodeIDs))
-	for _, id := range calibration.FitEpisodeIDs {
-		fitIDs[id] = true
-	}
-	_, calibrationRows := splitTrainingRows(rows, fitIDs)
-	_, samples := scoreCalibrationRows(calibrationRows, calibration.Model)
-	support := calibrationBinSupport(calibration.Cohorts, samples)
-	cohorts := make(map[cohortKey]CalibrationCohort, len(calibration.Cohorts))
-	for _, cohort := range calibration.Cohorts {
-		cohorts[cohortKey{cohort.RepositoryKey, cohort.Family}] = cohort
-	}
-	report := AbstentionReport{APIVersion: AbstentionVersion, CalibrationVersion: calibration.APIVersion,
+	cohorts := fit.cohortsByKey()
+	support := calibrationBinSupport(fit.report.Cohorts, fit.samples)
+	report := AbstentionReport{APIVersion: AbstentionVersion, CalibrationVersion: fit.report.APIVersion,
 		MinimumBinExamples: minimumCalibrationBinExamples,
-		FitEpisodeIDs:      calibration.FitEpisodeIDs, CalibrationEpisodeIDs: calibration.CalibrationEpisodeIDs,
-		Episodes: make([]AbstentionEpisode, 0, len(calibration.Episodes))}
-	for _, episode := range calibration.Episodes {
+		FitEpisodeIDs:      fit.report.FitEpisodeIDs, CalibrationEpisodeIDs: fit.report.CalibrationEpisodeIDs,
+		Episodes: make([]AbstentionEpisode, 0, replay.HoldoutCount)}
+	for _, episode := range replay.Episodes {
+		if episode.Split != "holdout" {
+			continue
+		}
+		predictions := fit.predict(archive[episode.ID], cohorts)
 		entry := AbstentionEpisode{ID: episode.ID, Mode: "eligible", EvidenceState: "calibrated",
-			CandidateTestIDs: make([]string, 0, len(episode.Predictions)), RequiredTestIDs: []string{},
-			Tests: make([]AbstentionTest, 0, len(episode.Predictions))}
-		for _, prediction := range episode.Predictions {
+			CandidateTestIDs: make([]string, 0, len(predictions)), RequiredTestIDs: []string{},
+			Tests: make([]AbstentionTest, 0, len(predictions))}
+		for _, prediction := range predictions {
 			key := cohortKey{prediction.RepositoryKey, prediction.Family}
 			cohort := cohorts[key]
-			test := assessAbstentionTest(prediction, cohort, history[prediction.ID].Seen, support[key])
+			test := assessAbstentionTest(prediction, cohort, fit.history[prediction.ID].Seen, support[key])
 			if len(test.Reasons) > 0 {
 				entry.Mode = "full-control"
 			}
