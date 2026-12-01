@@ -360,7 +360,7 @@ func digest(path string) (_ string, resultErr error) {
 func run() error {
 	offline := flag.Bool("replay", false, "read the pinned capture from stdin")
 	stagingEndpoint := flag.String("staging-endpoint", "", "record reader times for one disposable loopback staging traversal")
-	stagingReplayEndpoint := flag.String("staging-replay-endpoint", "", "replay one staging page through a loopback simulation using recorded times from stdin")
+	stagingReplayEndpoint := flag.String("staging-replay-endpoint", "", "replay a staging traversal through a loopback simulation using recorded times from stdin")
 	stagingVerify := flag.Bool("staging-verify", false, "verify one sanitized staging traversal from stdin")
 	stagingPages := flag.Int("staging-pages", 1, "expected complete staging catalog pages (1 or 3)")
 	base := flag.String("baseline", "", "disposable baseline test executable")
