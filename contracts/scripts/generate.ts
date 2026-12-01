@@ -81,6 +81,12 @@ import {
 } from "../source/performance-selection-v1.js";
 import { PredictiveAbstentionV1 } from "../source/predictive-abstention-v1.js";
 import { PredictiveBaselinesV1 } from "../source/predictive-baselines-v1.js";
+import {
+  PredictiveDecisionsRequestV1,
+  PredictiveDecisionsV1,
+  PredictiveOrderedScheduleRequestV1,
+  PredictiveOrderedScheduleV1,
+} from "../source/predictive-benchmark-v1.js";
 import { PredictiveCalibrationV1 } from "../source/predictive-calibration-v1.js";
 import {
   PredictiveStageConstraintsV1,
@@ -93,7 +99,11 @@ import {
   PredictivePromotionPolicyV1,
 } from "../source/predictive-promotion-policy-v1.js";
 import { PredictiveRankingV1 } from "../source/predictive-ranking-v1.js";
-import { PredictiveDatasetIndexV1, PredictiveReplayV1 } from "../source/predictive-replay-v1.js";
+import {
+  PredictiveDatasetIndexV1,
+  PredictiveDecisionsTrainingIndexV1,
+  PredictiveReplayV1,
+} from "../source/predictive-replay-v1.js";
 import {
   PredictiveSafetyIndexV1,
   PredictiveSafetyReportV1,
@@ -244,6 +254,61 @@ const artifacts = [
     document: {
       $id: "https://argus.dev/contracts/predictive-safety-report/v1/schema.json",
       ...compileJsonSchema(PredictiveSafetyReportV1),
+    },
+  },
+  {
+    name: "predictive-decisions-request",
+    outputPath: new URL(
+      "../generated/predictive-decisions-request/v1/predictive-decisions-request.schema.json",
+      import.meta.url,
+    ),
+    document: {
+      $id: "https://argus.dev/contracts/predictive-decisions-request/v1/schema.json",
+      ...compileJsonSchema(PredictiveDecisionsRequestV1),
+    },
+  },
+  {
+    name: "predictive-decisions",
+    outputPath: new URL(
+      "../generated/predictive-decisions/v1/predictive-decisions.schema.json",
+      import.meta.url,
+    ),
+    document: {
+      $id: "https://argus.dev/contracts/predictive-decisions/v1/schema.json",
+      ...compileJsonSchema(PredictiveDecisionsV1),
+    },
+  },
+  {
+    name: "predictive-decisions-training-index",
+    outputPath: new URL(
+      "../generated/predictive-decisions-training-index/v1/predictive-decisions-training-index.schema.json",
+      import.meta.url,
+    ),
+    document: {
+      $id: "https://argus.dev/contracts/predictive-decisions-training-index/v1/schema.json",
+      ...compileJsonSchema(PredictiveDecisionsTrainingIndexV1),
+    },
+  },
+  {
+    name: "predictive-ordered-schedule-request",
+    outputPath: new URL(
+      "../generated/predictive-ordered-schedule-request/v1/predictive-ordered-schedule-request.schema.json",
+      import.meta.url,
+    ),
+    document: {
+      $id: "https://argus.dev/contracts/predictive-ordered-schedule-request/v1/schema.json",
+      ...compileJsonSchema(PredictiveOrderedScheduleRequestV1),
+    },
+  },
+  {
+    name: "predictive-ordered-schedule",
+    outputPath: new URL(
+      "../generated/predictive-ordered-schedule/v1/predictive-ordered-schedule.schema.json",
+      import.meta.url,
+    ),
+    document: {
+      $id: "https://argus.dev/contracts/predictive-ordered-schedule/v1/schema.json",
+      ...compileJsonSchema(PredictiveOrderedScheduleV1),
     },
   },
   {

@@ -92,6 +92,22 @@ func TestDecisionsProduceCostsAndAbstentionWithoutTargetLabels(t *testing.T) {
 		!reflect.DeepEqual(report.Abstention, json.RawMessage(bytes.TrimSpace(expectedAbstention.Bytes()))) {
 		t.Fatalf("standalone decision evidence differs from replay decision evidence: %s", output)
 	}
+	index.Episodes = []contracts.PredictiveIndexEpisode{}
+	save(t, directory, "empty.json", index)
+	emptyIndex := filepath.Join(directory, "empty.json")
+	empty, err := run(emptyIndex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(empty, []byte(`"source":"reviewed-cold-start"`)) ||
+		!bytes.Contains(empty, []byte(`"mode":"full-control","evidenceState":"unavailable"`)) ||
+		!bytes.Contains(empty, []byte(`"trainingReplay":{"windowStartAt":`)) {
+		t.Fatalf("incomplete cold-start decision: %s", empty)
+	}
+	var replay bytes.Buffer
+	if err := replaycli.Run([]string{"-index", emptyIndex}, &replay); err == nil || replay.Len() != 0 {
+		t.Fatalf("ordinary replay accepted an empty dataset: %v %s", err, replay.Bytes())
+	}
 	if output, err := run(holdoutIndex); err == nil || len(output) != 0 {
 		t.Fatalf("training index with a target control was accepted: %s", output)
 	}

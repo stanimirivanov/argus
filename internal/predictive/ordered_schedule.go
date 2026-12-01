@@ -44,6 +44,9 @@ func ScheduleOrdered(request OrderedSchedule) (PortfolioEpisode, error) {
 	}
 	if b.entry.EstimatedDurationMS > budget {
 		b.entry.Mode = "required-over-budget"
+		if len(b.entry.RequiredTestIDs) == 0 {
+			b.entry.Mode = "overhead-over-budget"
+		}
 	} else if !b.admitOrder(ranked, budget) {
 		return b.orderedFullControl(stage, ranked, budget, "optimizer-limit"), nil
 	}
@@ -62,7 +65,7 @@ func orderedStage(request OrderedSchedule) (StageCost, []EvaluationTest, []TestC
 		len(request.Checks) > 10000 || len(request.Order) != len(request.Checks) {
 		return StageCost{}, nil, nil, fmt.Errorf("%w: ordered schedule parameters", ErrInvalid)
 	}
-	environments, err := reviewedEnvironments(request.Environments)
+	environments, err := reviewedEnvironments(request.Environments, 16<<20)
 	if err != nil {
 		return StageCost{}, nil, nil, err
 	}
@@ -74,7 +77,7 @@ func orderedStage(request OrderedSchedule) (StageCost, []EvaluationTest, []TestC
 	byID := make(map[string]TestCost, len(request.Checks))
 	var total int64
 	for _, check := range request.Checks {
-		if _, exists := byID[check.ID]; exists || check.ID == "" || len(check.ID) > 127 ||
+		if _, exists := byID[check.ID]; exists || check.ID == "" || len(check.ID) > 16<<20 ||
 			check.DurationMS < 1 || check.DurationMS > 86400000 || len(check.Prerequisites) > 100 {
 			return StageCost{}, nil, nil, fmt.Errorf("%w: ordered schedule check", ErrInvalid)
 		}

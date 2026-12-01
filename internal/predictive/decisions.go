@@ -34,7 +34,7 @@ type DecisionReport struct {
 func EvaluateDecisions(training []Episode, archive map[string][]EvaluationTest, targets []DecisionEpisode,
 	constraints StageConstraints, start, end time.Time,
 ) (DecisionReport, error) {
-	replay, err := BuildReplay(training, start, end)
+	replay, err := decisionTrainingReplay(training, start, end)
 	if err != nil {
 		return DecisionReport{}, err
 	}
@@ -94,6 +94,17 @@ func EvaluateDecisions(training []Episode, archive map[string][]EvaluationTest, 
 	}
 
 	return DecisionReport{Training: replay, Costs: costs, Abstention: gate}, nil
+}
+
+// Only decision targets admit cold start. Ordinary replay still requires a dataset.
+func decisionTrainingReplay(training []Episode, start, end time.Time) (Replay, error) {
+	if len(training) > 0 {
+		return BuildReplay(training, start, end)
+	}
+	if start.IsZero() || !end.After(start) {
+		return Replay{}, fmt.Errorf("%w: decision training window", ErrInvalid)
+	}
+	return Replay{APIVersion: ReplayVersion, HoldoutStart: start.UTC(), HoldoutEnd: end.UTC(), Episodes: []ReplayEpisode{}}, nil
 }
 
 func convertDecisionCandidates(candidates []DecisionCandidate, manifest string) ([]EvaluationTest, error) {

@@ -2,11 +2,11 @@ package replaycli
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +16,6 @@ import (
 	"github.com/stanimirivanov/argus/internal/selection"
 )
 
-const decisionsRequestVersion = "argus.dev/predictive-decisions-request/v1"
 const decisionsVersion = "argus.dev/predictive-decisions/v1"
 
 type decisionsRequest struct {
@@ -37,8 +36,10 @@ type decisionsRequest struct {
 
 type decisionsResponse struct {
 	APIVersion           string                           `json:"apiVersion"`
+	RequestSHA256        string                           `json:"requestSha256"`
 	TrainingIndexSHA256  string                           `json:"trainingIndexSha256"`
 	TrainingReplaySHA256 string                           `json:"trainingReplaySha256"`
+	TrainingReplay       trainingReplay                   `json:"trainingReplay"`
 	Costs                contracts.PredictiveStageCostV1  `json:"costs"`
 	Abstention           contracts.PredictiveAbstentionV1 `json:"abstention"`
 }
@@ -56,37 +57,32 @@ func RunDecisions(args []string, stdin io.Reader, stdout io.Writer) error {
 		return commandline.UsageText("usage: predictive-decisions -training-index <path> -constraints <path> < request.json")
 	}
 	var document decisionsRequest
-	if err := decodeDecisionRequest(stdin, &document); err != nil {
+	request, err := decodeDecisionRequest(stdin, &document, contracts.ValidatePredictiveDecisionsRequestV1)
+	if err != nil {
 		return err
 	}
 	targets, err := document.targets()
 	if err != nil {
 		return err
 	}
-	response, err := decisionEvidence(*indexPath, *constraintsPath, targets)
+	response, err := decisionEvidence(*indexPath, *constraintsPath, targets, request)
 	if err != nil {
 		return err
 	}
 
-	return writeDecisionResponse(stdout, response)
+	return writeDecisionResponse(stdout, response, contracts.ValidatePredictiveDecisionsV1)
 }
 
 func (d decisionsRequest) targets() ([]predictive.DecisionEpisode, error) {
-	if d.APIVersion != decisionsRequestVersion || len(d.Episodes) < 1 || len(d.Episodes) > 1000 {
-		return nil, fmt.Errorf("invalid predictive decisions request version or episodes")
-	}
 	targets := make([]predictive.DecisionEpisode, 0, len(d.Episodes))
 	for _, episode := range d.Episodes {
 		at, err := time.Parse(time.RFC3339Nano, episode.FeatureCutoffAt)
-		if err != nil || !decisionSHA256(episode.SourcePullKey) || len(episode.Candidates) < 1 || len(episode.Candidates) > 10000 {
-			return nil, fmt.Errorf("invalid decision episode %q cutoff, source pull key or candidates", episode.ID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid decision episode %q cutoff: %w", episode.ID, err)
 		}
 		target := predictive.DecisionEpisode{ID: episode.ID, SourcePullKey: episode.SourcePullKey, FeatureCutoffAt: at.UTC(),
 			Candidates: make([]predictive.DecisionCandidate, 0, len(episode.Candidates))}
 		for _, candidate := range episode.Candidates {
-			if !decisionSHA256(candidate.ID) || !decisionSHA256(candidate.RepositoryKey) || candidate.Environment == "" {
-				return nil, fmt.Errorf("invalid decision candidate identity, repository or environment for %q", episode.ID)
-			}
 			target.Candidates = append(target.Candidates, predictive.DecisionCandidate{ID: candidate.ID,
 				RepositoryKey: candidate.RepositoryKey, Family: candidate.Family, Environment: candidate.Environment,
 				Decision: selection.Outcome(candidate.Decision)})
@@ -97,16 +93,7 @@ func (d decisionsRequest) targets() ([]predictive.DecisionEpisode, error) {
 	return targets, nil
 }
 
-func decisionSHA256(value string) bool {
-	if len(value) != 64 || strings.ToLower(value) != value {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-
-	return err == nil
-}
-
-func decisionEvidence(indexPath, constraintsPath string, targets []predictive.DecisionEpisode) (decisionsResponse, error) {
+func decisionEvidence(indexPath, constraintsPath string, targets []predictive.DecisionEpisode, request []byte) (decisionsResponse, error) {
 	constraintsData, err := readBounded(constraintsPath, maxDecisionDocumentBytes)
 	if err != nil {
 		return decisionsResponse{}, err
@@ -123,7 +110,7 @@ func decisionEvidence(indexPath, constraintsPath string, targets []predictive.De
 	if err != nil {
 		return decisionsResponse{}, err
 	}
-	index, err := contracts.DecodePredictiveDatasetIndexV1(indexData)
+	index, err := contracts.DecodePredictiveDecisionsTrainingIndexV1(indexData)
 	if err != nil {
 		return decisionsResponse{}, err
 	}
@@ -135,7 +122,14 @@ func decisionEvidence(indexPath, constraintsPath string, targets []predictive.De
 	if err != nil {
 		return decisionsResponse{}, err
 	}
-	training, archive, err := loadDatasetEpisodes(indexPath, index, true, guard)
+	changes := make(map[string]contracts.ManifestChangeReference)
+	training, archive, err := loadDatasetEpisodes(indexPath, index, true, func(root, name string) (contracts.PredictiveObservationEnvelopeV1, error) {
+		envelope, err := guard(root, name)
+		if err == nil {
+			changes[envelope.SHA256] = envelope.Observation.Change
+		}
+		return envelope, err
+	})
 	if err != nil {
 		return decisionsResponse{}, err
 	}
@@ -144,7 +138,7 @@ func decisionEvidence(indexPath, constraintsPath string, targets []predictive.De
 		return decisionsResponse{}, err
 	}
 
-	return exportDecisions(report, indexData, constraintsData)
+	return exportDecisions(report, exportTrainingReplay(report.Training, training, changes), indexData, constraintsData, request)
 }
 
 func priorObservations(index contracts.PredictiveDatasetIndexV1, targets []predictive.DecisionEpisode, start, end time.Time) (observationReader, error) {
@@ -207,15 +201,64 @@ func priorObservation(data []byte, targetPulls map[string]bool, start time.Time)
 	return nil
 }
 
-func exportDecisions(report predictive.DecisionReport, indexData, constraintsData []byte) (decisionsResponse, error) {
-	indexDigest := sha256.Sum256(indexData)
-	constraintsDigest := sha256.Sum256(constraintsData)
-	replayDigest, err := digest(exportReplay(report.Training))
+type trainingReplay struct {
+	WindowStartAt time.Time         `json:"windowStartAt"`
+	WindowEndAt   time.Time         `json:"windowEndAt"`
+	Episodes      []trainingEpisode `json:"episodes"`
+}
+
+type trainingEpisode struct {
+	ID           string                `json:"id"`
+	Provider     string                `json:"provider"`
+	PullRequest  int                   `json:"pullRequest"`
+	Base         string                `json:"base"`
+	Head         string                `json:"head"`
+	Cutoff       time.Time             `json:"featureCutoffAt"`
+	Observations []trainingObservation `json:"observations"`
+}
+
+type trainingObservation struct {
+	SHA256      string    `json:"sha256"`
+	Coordinates string    `json:"coordinates"`
+	AttemptID   string    `json:"controlAttemptId"`
+	StartedAt   time.Time `json:"controlStartedAt"`
+	CompletedAt time.Time `json:"controlCompletedAt"`
+}
+
+func exportTrainingReplay(replay predictive.Replay, training []predictive.Episode, changes map[string]contracts.ManifestChangeReference) trainingReplay {
+	byID := make(map[string]predictive.Episode, len(training))
+	for _, episode := range training {
+		byID[episode.ID] = episode
+	}
+	output := trainingReplay{WindowStartAt: replay.HoldoutStart, WindowEndAt: replay.HoldoutEnd,
+		Episodes: make([]trainingEpisode, 0, len(replay.Episodes))}
+	for _, row := range replay.Episodes {
+		episode := byID[row.ID]
+		change := changes[episode.Groups[0].ObservationSHA256]
+		control := trainingEpisode{ID: episode.ID,
+			Provider:    strings.ToLower(change.SourceRepository.Owner + "/" + change.SourceRepository.Name),
+			PullRequest: change.PullRequest.Number, Base: change.BaseRevision.Digest, Head: change.HeadRevision.Digest,
+			Cutoff: row.FeatureCutoffAt, Observations: make([]trainingObservation, 0, len(episode.Groups))}
+		for _, group := range episode.Groups {
+			control.Observations = append(control.Observations, trainingObservation{SHA256: group.ObservationSHA256,
+				Coordinates: group.Coordinates, AttemptID: group.ControlAttemptID,
+				StartedAt: group.ControlStartedAt.UTC(), CompletedAt: group.ControlCompletedAt.UTC()})
+		}
+		slices.SortFunc(control.Observations, func(a, b trainingObservation) int { return strings.Compare(a.SHA256, b.SHA256) })
+		output.Episodes = append(output.Episodes, control)
+	}
+
+	return output
+}
+
+func exportDecisions(report predictive.DecisionReport, replay trainingReplay, indexData, constraintsData, request []byte) (decisionsResponse, error) {
+	replayDigest, err := digest(replay)
 	if err != nil {
 		return decisionsResponse{}, err
 	}
-	output := decisionsResponse{APIVersion: decisionsVersion, TrainingIndexSHA256: hex.EncodeToString(indexDigest[:]),
-		TrainingReplaySHA256: replayDigest, Costs: exportStageCost(report.Costs, hex.EncodeToString(constraintsDigest[:])),
+	output := decisionsResponse{APIVersion: decisionsVersion, RequestSHA256: fmt.Sprintf("%x", sha256.Sum256(request)),
+		TrainingIndexSHA256: fmt.Sprintf("%x", sha256.Sum256(indexData)), TrainingReplaySHA256: replayDigest, TrainingReplay: replay,
+		Costs:      exportStageCost(report.Costs, fmt.Sprintf("%x", sha256.Sum256(constraintsData))),
 		Abstention: exportAbstention(report.Abstention)}
 	if err := contracts.ValidatePredictiveStageCostV1(output.Costs); err != nil {
 		return decisionsResponse{}, err

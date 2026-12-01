@@ -26,7 +26,7 @@ func TestOrderedScheduleAdmitsRequiredClosureThenSuppliedOrder(t *testing.T) {
 	if err := replaycli.RunOrderedSchedule(nil, strings.NewReader(input), &output); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"apiVersion":"argus.dev/predictive-ordered-schedule/v1","mode":"portfolio","requiredIds":["a","b"],"omittedIds":["z"],"selected":[{"id":"a","reason":"dependency","startMs":10,"endMs":15},{"id":"b","reason":"required","startMs":15,"endMs":27},{"id":"c","reason":"ranked","startMs":27,"endMs":32}],"estimatedDurationMs":32,"overBudget":false}`
+	want := `{"apiVersion":"argus.dev/predictive-ordered-schedule/v1","mode":"portfolio","order":["z","c","b","a"],"requiredIds":["a","b"],"omittedIds":["z"],"selected":[{"id":"a","reason":"dependency","startMs":10,"endMs":15},{"id":"b","reason":"required","startMs":15,"endMs":27},{"id":"c","reason":"ranked","startMs":27,"endMs":32}],"estimatedDurationMs":32,"overBudget":false}`
 	if got := strings.TrimSpace(output.String()); got != want {
 		t.Fatalf("schedule = %s, want %s", got, want)
 	}
@@ -71,9 +71,9 @@ func TestOrderedScheduleKeepsMandatoryOverrunAndFullControl(t *testing.T) {
 		name, input, want string
 	}{
 		{name: "required overrun", input: input,
-			want: `{"apiVersion":"argus.dev/predictive-ordered-schedule/v1","mode":"required-over-budget","requiredIds":["dependency","required"],"omittedIds":["optional"],"selected":[{"id":"dependency","reason":"dependency","startMs":10,"endMs":15},{"id":"required","reason":"required","startMs":15,"endMs":27}],"estimatedDurationMs":27,"overBudget":true}`},
+			want: `{"apiVersion":"argus.dev/predictive-ordered-schedule/v1","mode":"required-over-budget","order":["optional","required","dependency"],"requiredIds":["dependency","required"],"omittedIds":["optional"],"selected":[{"id":"dependency","reason":"dependency","startMs":10,"endMs":15},{"id":"required","reason":"required","startMs":15,"endMs":27}],"estimatedDurationMs":27,"overBudget":true}`},
 		{name: "full control", input: strings.Replace(input, `"forceFullControl":false`, `"forceFullControl":true`, 1),
-			want: `{"apiVersion":"argus.dev/predictive-ordered-schedule/v1","mode":"full-control","fallbackReason":"abstention","requiredIds":["dependency","optional","required"],"omittedIds":[],"selected":[{"id":"dependency","reason":"fallback","startMs":10,"endMs":15},{"id":"required","reason":"fallback","startMs":15,"endMs":27},{"id":"optional","reason":"fallback","startMs":27,"endMs":32}],"estimatedDurationMs":32,"overBudget":true}`},
+			want: `{"apiVersion":"argus.dev/predictive-ordered-schedule/v1","mode":"full-control","fallbackReason":"abstention","order":["optional","required","dependency"],"requiredIds":["dependency","optional","required"],"omittedIds":[],"selected":[{"id":"dependency","reason":"fallback","startMs":10,"endMs":15},{"id":"required","reason":"fallback","startMs":15,"endMs":27},{"id":"optional","reason":"fallback","startMs":27,"endMs":32}],"estimatedDurationMs":32,"overBudget":true}`},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
@@ -122,5 +122,22 @@ func TestOrderedScheduleRejectsInvalidGraphAndCoverageWithoutOutput(t *testing.T
 				t.Fatalf("invalid request accepted or emitted partial output: %v, %s", err, output.Bytes())
 			}
 		})
+	}
+}
+
+func TestOrderedScheduleRetainsLongIdentifiersAndReportsOverheadOnly(t *testing.T) {
+	t.Parallel()
+	name := strings.Repeat("x", 180)
+	input := `{"apiVersion":"argus.dev/predictive-ordered-schedule-request/v1","budgetMs":1,"overheadMs":2,"forceFullControl":false,
+	"environments":[{"id":"LONG","setupMs":0}],
+	"checks":[{"id":"prefix/LONG","environment":"LONG","durationMs":1,"required":false,"prerequisites":[]}],"order":["prefix/LONG"]}`
+	var output bytes.Buffer
+	if err := replaycli.RunOrderedSchedule(nil, strings.NewReader(strings.ReplaceAll(input, "LONG", name)), &output); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"mode":"overhead-over-budget"`, `"order":["prefix/` + name + `"]`, `"requiredIds":[]`, `"selected":[]`, `"estimatedDurationMs":2`} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("expected %s in %s", want, output.String())
+		}
 	}
 }

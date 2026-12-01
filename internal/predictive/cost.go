@@ -174,7 +174,7 @@ func estimateReviewedStage(episode ReplayEpisode, tests []EvaluationTest, histor
 	entry := StageCost{EpisodeID: episode.ID, ReviewID: review.ReviewID, ReviewedBy: review.ReviewedBy,
 		ReviewedAt: review.ReviewedAt, FeatureCutoffAt: episode.FeatureCutoffAt, ManifestSHA256: review.ManifestSHA256,
 		Tests: make([]TestCost, 0, len(tests)), Environments: []EnvironmentCost{}}
-	environments, err := reviewedEnvironments(review.Environments)
+	environments, err := reviewedEnvironments(review.Environments, 127)
 	if err != nil {
 		return StageCost{}, err
 	}
@@ -228,11 +228,11 @@ func estimateReviewedStage(episode ReplayEpisode, tests []EvaluationTest, histor
 	return entry, nil
 }
 
-func reviewedEnvironments(declarations []StageEnvironment) (map[string]EnvironmentCost, error) {
+func reviewedEnvironments(declarations []StageEnvironment, maxKeyBytes int) (map[string]EnvironmentCost, error) {
 	environments := make(map[string]EnvironmentCost, len(declarations))
 	for _, environment := range declarations {
 		_, duplicate := environments[environment.Key]
-		if environment.Key == "" || len(environment.Key) > 127 || duplicate || environment.CapacityUnits < 1 ||
+		if environment.Key == "" || len(environment.Key) > maxKeyBytes || duplicate || environment.CapacityUnits < 1 ||
 			environment.CapacityUnits > 10000 || environment.SetupDurationMS < 0 || environment.SetupDurationMS > 86400000 {
 			return nil, fmt.Errorf("%w: reviewed cost environment", ErrInvalid)
 		}

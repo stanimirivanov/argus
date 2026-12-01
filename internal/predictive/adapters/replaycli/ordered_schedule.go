@@ -1,7 +1,6 @@
 package replaycli
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,6 +37,7 @@ type orderedScheduleResponse struct {
 	APIVersion          string                              `json:"apiVersion"`
 	Mode                string                              `json:"mode"`
 	FallbackReason      string                              `json:"fallbackReason,omitempty"`
+	Order               []string                            `json:"order"`
 	RequiredIDs         []string                            `json:"requiredIds"`
 	OmittedIDs          []string                            `json:"omittedIds"`
 	Selected            []contracts.PredictiveScheduledTest `json:"selected"`
@@ -51,7 +51,7 @@ func RunOrderedSchedule(args []string, stdin io.Reader, stdout io.Writer) error 
 		return commandline.UsageText("usage: predictive-ordered-schedule < request.json")
 	}
 	var document orderedScheduleRequest
-	if err := decodeDecisionRequest(stdin, &document); err != nil {
+	if _, err := decodeDecisionRequest(stdin, &document, contracts.ValidatePredictiveOrderedScheduleRequestV1); err != nil {
 		return err
 	}
 	request, err := document.schedule()
@@ -63,13 +63,13 @@ func RunOrderedSchedule(args []string, stdin io.Reader, stdout io.Writer) error 
 		return err
 	}
 	response := orderedScheduleResponse{APIVersion: orderedScheduleVersion, Mode: plan.Mode, FallbackReason: plan.FallbackReason,
-		RequiredIDs: plan.RequiredTestIDs, OmittedIDs: plan.OmittedTestIDs, EstimatedDurationMS: plan.EstimatedDurationMS, OverBudget: plan.OverBudget,
+		Order: request.Order, RequiredIDs: plan.RequiredTestIDs, OmittedIDs: plan.OmittedTestIDs, EstimatedDurationMS: plan.EstimatedDurationMS, OverBudget: plan.OverBudget,
 		Selected: make([]contracts.PredictiveScheduledTest, 0, len(plan.Selected))}
 	for _, test := range plan.Selected {
 		response.Selected = append(response.Selected, contracts.PredictiveScheduledTest{ID: test.ID, Reason: test.Reason, StartMS: test.StartMS, EndMS: test.EndMS})
 	}
 
-	return writeDecisionResponse(stdout, response)
+	return writeDecisionResponse(stdout, response, contracts.ValidatePredictiveOrderedScheduleV1)
 }
 
 func (d orderedScheduleRequest) schedule() (predictive.OrderedSchedule, error) {
@@ -95,33 +95,34 @@ func (d orderedScheduleRequest) schedule() (predictive.OrderedSchedule, error) {
 	return request, nil
 }
 
-func decodeDecisionRequest(reader io.Reader, target any) error {
+func decodeDecisionRequest(reader io.Reader, target any, validate func([]byte) error) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(reader, maxDecisionDocumentBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > maxDecisionDocumentBytes {
-		return fmt.Errorf("request exceeds 16 MiB")
+		return nil, fmt.Errorf("request exceeds 16 MiB")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode decision request: %w", err)
+	if err := validate(data); err != nil {
+		return nil, err
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("expected a single decision request")
+	if err := json.Unmarshal(data, target); err != nil {
+		return nil, fmt.Errorf("decode decision request: %w", err)
 	}
 
-	return nil
+	return data, nil
 }
 
-func writeDecisionResponse(writer io.Writer, response any) error {
+func writeDecisionResponse(writer io.Writer, response any, validate func([]byte) error) error {
 	data, err := json.Marshal(response)
 	if err != nil {
 		return err
 	}
 	if len(data) > maxDecisionDocumentBytes {
 		return fmt.Errorf("response exceeds 16 MiB")
+	}
+	if err := validate(data); err != nil {
+		return err
 	}
 	_, err = writer.Write(append(data, '\n'))
 
