@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stanimirivanov/argus/internal/performance/adapters/cataloghttp"
+	"github.com/stanimirivanov/argus/internal/performance/adapters/perfeng"
 )
 
 // Report only the clock reads reached during the traversal. The capture tool
@@ -149,16 +150,20 @@ func observeStaging(ctx context.Context, source cataloghttp.Source, trace *[]exc
 		return nil
 	}
 	if expectedPages == 3 && result.Observation.Output.Catalog == "rejected incomplete snapshot" &&
-		len(result.ValidationTimes) == 1 && freshTruncation(*trace, result.ValidationTimes[0]) {
+		len(result.ValidationTimes) == 1 && validTruncation(*trace, source.Expected, result.ValidationTimes[0]) {
 		return nil
 	}
 
 	return errors.New("staging catalog observation is unverified")
 }
 
-// The normal reader reports an incomplete snapshot before its scope and
-// freshness checks. An expired or mixed trace cannot evidence this scenario.
-func freshTruncation(trace []exchange, at time.Time) bool {
+// The normal reader reports an incomplete snapshot before checking scope,
+// freshness or later page shapes. Validate each observed page as evidence.
+func validTruncation(trace []exchange, expected perfeng.Expectations, at time.Time) bool {
+	if len(trace) != 2 || perfeng.ValidatePageEvidence(trace[0].Body, expected, at) != nil ||
+		perfeng.ValidatePageEvidence(trace[1].Body, expected, at) != nil {
+		return false
+	}
 	type page struct {
 		Snapshot json.RawMessage `json:"snapshot"`
 		Page     struct {
@@ -168,7 +173,7 @@ func freshTruncation(trace []exchange, at time.Time) bool {
 		} `json:"page"`
 	}
 	var first, second page
-	if len(trace) != 2 || json.Unmarshal(trace[0].Body, &first) != nil || json.Unmarshal(trace[1].Body, &second) != nil ||
+	if json.Unmarshal(trace[0].Body, &first) != nil || json.Unmarshal(trace[1].Body, &second) != nil ||
 		!bytes.Equal(first.Snapshot, second.Snapshot) || first.Page.Index != 0 || second.Page.Index != 1 ||
 		trace[0].Cursor != "" || first.Page.Cursor != nil || first.Page.NextCursor == nil ||
 		second.Page.Cursor == nil || *first.Page.NextCursor != *second.Page.Cursor || second.Page.NextCursor != nil ||
@@ -176,13 +181,8 @@ func freshTruncation(trace []exchange, at time.Time) bool {
 		return false
 	}
 	var snapshot struct {
-		TotalPages int       `json:"totalPages"`
-		Generated  time.Time `json:"generatedAt"`
-		Expires    time.Time `json:"validUntil"`
-	}
-	if json.Unmarshal(first.Snapshot, &snapshot) != nil {
-		return false
+		TotalPages int `json:"totalPages"`
 	}
 
-	return snapshot.TotalPages == 3 && !at.Before(snapshot.Generated) && at.Before(snapshot.Expires)
+	return json.Unmarshal(first.Snapshot, &snapshot) == nil && snapshot.TotalPages == 3
 }

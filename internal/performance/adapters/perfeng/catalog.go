@@ -94,6 +94,25 @@ func Validate(pages []json.RawMessage, expected Expectations, observedAt time.Ti
 	return checkResources(items)
 }
 
+// ValidatePageEvidence checks one observed page against the pinned schema,
+// scope and freshness at observedAt. It is for evidence of an incomplete
+// traversal. Accepting a usable catalog requires Validate on the entire snapshot.
+func ValidatePageEvidence(data json.RawMessage, expected Expectations, observedAt time.Time) error {
+	if err := checkInput([]json.RawMessage{data}, expected, observedAt); err != nil {
+		return err
+	}
+	schema, err := catalogSchema()
+	if err != nil {
+		return fmt.Errorf("compile pinned catalog schema: %w", err)
+	}
+	page, err := decodePage(data, schema)
+	if err != nil {
+		return err
+	}
+
+	return checkScope(object(page["snapshot"]), expected, observedAt)
+}
+
 func checkInput(pages []json.RawMessage, expected Expectations, observedAt time.Time) error {
 	if len(pages) == 0 || len(pages) > 1000 || observedAt.IsZero() ||
 		expected.Issuer == "" || expected.PrincipalIssuer == "" || expected.PrincipalID == "" ||
