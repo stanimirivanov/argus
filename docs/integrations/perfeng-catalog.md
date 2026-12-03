@@ -188,38 +188,34 @@ Activation needs approval of these exact pins and policy fields by the Argus
 owner, agreement on the live target, and a scoped grant from the operator of
 the approved Release Verification registry.
 
-The draft pins the Argus source commit in the eligibility file. Rebuild the
-Linux AMD64 executable from that commit with the exact Go version in its
-`go.mod`.
-
-```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 \
-  go build -trimpath -buildvcs=false -o argus-catalog ./cmd/performance-catalog-pilot
-sha256sum argus-catalog
-```
-
-The runner checks its executable digest against both `consumerRevision` and
-`assertionRevision`. Required status, criticality and the route tuple belong
-to enrollment policy. Release Verification's registration schema carries
-the runner identity and the two digest fields.
+The eligibility proposal pins the Argus source commit. The publisher preview
+and local rehearsal build the Linux AMD64 runner from a Git archive of that
+commit with the exact Go version in its `go.mod` and the locked modules. They
+check the built executable's SHA-256 against both `consumerRevision` and
+`assertionRevision`. Required status, criticality and the route tuple belong to
+enrollment policy. Release Verification's registration schema carries the
+runner identity and the two digest fields. The proposed trust boundary is
+described in [ADR-0101](../adr/0101-protect-perfeng-catalog-registration.md).
 
 ### Exercise the proposal locally
 
 Build `rv` from the reviewed
 [Release Verification source](https://github.com/stanimirivanov/release-verification/tree/3b71af73a4314fabcb0c441a0e73d399ef4db8dc)
 using its Go toolchain and `go build -o rv ./cmd/rv`. With Git, Bash, jq,
-OpenSSH, OpenSSL and GNU coreutils, run the disposable verification.
+OpenSSH, OpenSSL, GNU coreutils and the exact Argus Go version available as
+`go` on PATH, run the disposable verification.
 
 ```sh
 bash scripts/check-perfeng-catalog-registration.sh /path/to/rv
 ```
 
 The check uses temporary keys and a temporary registry. It verifies the
-registration preview, byte-for-byte handoff, receipt and discovery agreement, and
-discovery of every obligation in the target. It rejects changed review
-inputs, a different publisher key, an altered envelope, and a key approved
-only for a different consumer principal. The check leaves the registry
-unchanged after failed publications.
+reproduced runner digest, registration preview, byte-for-byte handoff and
+discovery of every obligation in the target. It rejects changed review inputs,
+signed evidence for another run attempt, workflow commit or target, a
+different publisher key, an altered envelope, and a key approved only for a
+different consumer principal. The check leaves the registry unchanged after
+failed publications.
 
 ### Configure the protected publisher
 
@@ -254,14 +250,17 @@ The request starts a separate run as GitHub Actions so that the owner can
 review it with self-review blocked. Approve the protected job after reviewing
 its publisher workflow commit, the proposal commit, the reproduced runner
 digest, the Release Verification preview, and the eligibility and route
-proposal. A changed pin requires a fresh review.
+proposal. Retain the immutable publisher run attempt URL, including
+`/attempts/<attempt>`, and the full publisher workflow commit in the approval.
+A changed pin or another attempt requires a fresh review.
 
 The job signs the exact registration under the `rv-registration-v1`
 namespace. Its separate signature over `publisher.json` in the
 `argus-registration-review-v1` namespace binds both proposal digests,
-the proposal commit and the workflow run. The public repository's Actions
-artifact contains only the CMS-encrypted bundle for the operator. Keep the
-approval and the decrypted records in the authorized evidence store.
+the proposal commit, the workflow commit and the immutable run attempt URL.
+The public repository's Actions artifact contains only the CMS-encrypted
+bundle for the operator. Keep the approval and the decrypted records in the
+authorized evidence store.
 
 ### Acknowledge and discover on the approved instance
 
@@ -272,12 +271,16 @@ owner and consumer scope. Argus's publisher additionally restricts the
 provider, assertion ID, runner and disclosure. The operator checks the
 agreed target before publication.
 
-Open the sealed artifact in the restricted evidence store. Verify the review
-signature with the independently approved allowed-signers file, and compare
-both decrypted file digests, the workflow run and the proposal commit to the
-retained owner approval. Check that the signed envelope contains the exact
-reviewed registration bytes. Use the existing registry entry points on the
-authorized host.
+Open the sealed artifact in the restricted evidence store. Set
+`PROPOSAL_COMMIT`, `DOCUMENT_SHA256`, `POLICY_SHA256`,
+`APPROVED_WORKFLOW_REVISION` and `APPROVED_PUBLISHER_RUN` from the retained
+owner approval. Set `APPROVED_TARGET` from the operator's approved live scope
+and use the independently approved `ALLOWED_SIGNERS` file. Set
+`APPROVED_ARGUS_CHECKOUT` to an operator-controlled Argus checkout containing
+the approved workflow commit. The verifier from that commit checks the review
+signature, the approved commits and run attempt, both file digests, the exact
+envelope bytes and the approved target before Release Verification checks the
+registration signature and publishes the registration.
 
 ```sh
 set -euo pipefail
@@ -288,13 +291,10 @@ openssl cms -decrypt -binary -inform DER -recip registry-recipient.pem \
 for record in eligibility.json publisher.json publisher.sig registration.json registration.sig registration-envelope.json; do
   tar -xOf registration.tar "$record" > "opened/$record"
 done
-ssh-keygen -Y verify -f "$ALLOWED_SIGNERS" -I stanimirivanov/stanimirivanov/argus \
-  -n argus-registration-review-v1 -s opened/publisher.sig < opened/publisher.json
-jq -e --arg revision "$PROPOSAL_COMMIT" --arg digest "$DOCUMENT_SHA256" --arg policy "$POLICY_SHA256" \
-  '.revision == $revision and .documentSHA256 == $digest and .policySHA256 == $policy' opened/publisher.json
-printf '%s  %s\n' "$DOCUMENT_SHA256" opened/registration.json "$POLICY_SHA256" opened/eligibility.json |
-  sha256sum --check
-jq -j '.document' opened/registration-envelope.json | cmp opened/registration.json -
+git -C "$APPROVED_ARGUS_CHECKOUT" cat-file blob \
+  "$APPROVED_WORKFLOW_REVISION:scripts/verify-perfeng-catalog-registration-handoff.sh" |
+  bash -s -- opened "$ALLOWED_SIGNERS" "$PROPOSAL_COMMIT" "$DOCUMENT_SHA256" "$POLICY_SHA256" \
+    "$APPROVED_WORKFLOW_REVISION" "$APPROVED_PUBLISHER_RUN" "$APPROVED_TARGET"
 rv registration publish --store "$REGISTRY_STORE" --signers "$ALLOWED_SIGNERS" \
   < opened/registration-envelope.json > receipt.json
 jq '{number, head: .pull_request.head.sha}' "$PROVIDER_EVENT" |

@@ -61,29 +61,19 @@ jobs:
         run: |
           set -euo pipefail
           reviewed="$RUNNER_TEMP/reviewed-registration"
-          source="$RUNNER_TEMP/argus-runner-source"
           bash scripts/read-perfeng-catalog-registration.sh "$REVISION" "$DOCUMENT_SHA" "$POLICY_SHA" "$reviewed"
-          mkdir -- "$source"
-          argus_revision=$(jq -er .argusRevision "$reviewed/eligibility.json")
-          git archive "$argus_revision" | tar -xf - -C "$source"
+          source scripts/perfeng-catalog-registration-runner.sh
+          archive_perfeng_catalog_runner "$reviewed" "$RUNNER_TEMP/argus-runner-source"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: ${{ runner.temp }}/argus-runner-source/go.mod
           cache: false
       - name: Reproduce the pinned runner
-        working-directory: ${{ runner.temp }}/argus-runner-source
-        env:
-          GOTOOLCHAIN: local
-          CGO_ENABLED: "0"
-          GOOS: linux
-          GOARCH: amd64
-          GOAMD64: v1
         run: |
           set -euo pipefail
-          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/argus-catalog" ./cmd/performance-catalog-pilot
-          runner_sha=$(sha256sum < "$RUNNER_TEMP/argus-catalog" | cut -d ' ' -f 1)
-          jq -e --arg sha "$runner_sha" '.assertionRevision == $sha and .consumerRevision == $sha' \
-            "$RUNNER_TEMP/reviewed-registration/registration.json"
+          source scripts/perfeng-catalog-registration-runner.sh
+          verify_perfeng_catalog_runner "$RUNNER_TEMP/reviewed-registration" "$RUNNER_TEMP/argus-runner-source" \
+            "$RUNNER_TEMP/argus-catalog"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: stanimirivanov/release-verification
@@ -111,6 +101,8 @@ jobs:
             printf 'Review [eligibility and route](%s/perfeng-catalog-registration-policy.json) at SHA-256 `%s`.\n' "$proposal" "$POLICY_SHA"
             printf 'Review [publisher checkout](%s/%s/tree/%s). The pinned Argus runner digest was reproduced.\n' \
               "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf 'Retain the [reviewed publisher run attempt](%s/%s/actions/runs/%s/attempts/%s).\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_STEP_SUMMARY"
 
   sign:

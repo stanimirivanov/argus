@@ -10,6 +10,8 @@ rv=$(realpath -- "$1")
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$source_dir" rev-parse --show-toplevel)
 read_proposal="$source_dir/read-perfeng-catalog-registration.sh"
+# shellcheck source=scripts/perfeng-catalog-registration-runner.sh
+source "$source_dir/perfeng-catalog-registration-runner.sh"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 sha() { sha256sum -- "$1" | cut -d ' ' -f 1; }
@@ -35,6 +37,8 @@ printf 'working tree bytes are not the reviewed proposal\n' > "$document"
 bash "$read_proposal" "$revision" "$digest" "$policy_digest" "$work/reviewed"
 cmp -- "$work/approved.json" "$work/reviewed/registration.json"
 cmp -- "$policy" "$work/reviewed/eligibility.json"
+archive_perfeng_catalog_runner "$work/reviewed" "$work/runner-source"
+verify_perfeng_catalog_runner "$work/reviewed" "$work/runner-source" "$work/argus-catalog"
 
 reject() {
   if "$@" > "$work/rejected.json" 2> "$work/rejected.err"; then
@@ -61,8 +65,11 @@ ssh-keygen -q -t ed25519 -N '' -f argus-fixture
 ssh-keygen -q -t ed25519 -N '' -f peer-fixture
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=disposable registry' \
   -keyout recipient.key -out recipient.pem 2>/dev/null
-jq -n --arg revision "$revision" --arg digest "$digest" --arg policy "$policy_digest" '
-  {revision:$revision,documentSHA256:$digest,policySHA256:$policy}
+workflow_revision=$(git -C "$repo" rev-parse HEAD)
+run=https://github.com/stanimirivanov/argus/actions/runs/42/attempts/1
+jq -n --arg revision "$revision" --arg digest "$digest" --arg policy "$policy_digest" \
+  --arg workflow "$workflow_revision" --arg run "$run" '
+  {revision:$revision,documentSHA256:$digest,policySHA256:$policy,workflowRevision:$workflow,run:$run}
 ' > reviewed/publisher.json
 PUBLISHER_KEY=$(cat peer-fixture) reject bash "$publisher" reviewed argus-fixture.pub recipient.pem wrong-key.cms
 test ! -e wrong-key.cms
@@ -89,8 +96,23 @@ if "${verify_review[@]}" < changed-review.json >/dev/null 2>&1; then
   echo 'Unexpected signature verification for changed eligibility provenance' >&2
   exit 1
 fi
-publish=("$rv" registration publish --store state --signers allowed_signers)
 target=$(jq -er .target approved.json)
+verify_handoff="$source_dir/verify-perfeng-catalog-registration-handoff.sh"
+approvals=("$revision" "$digest" "$policy_digest" "$workflow_revision" "$run" "$target")
+bash "$verify_handoff" decrypted allowed_signers "${approvals[@]}"
+
+# The signer can issue valid evidence for another approval. Review checks still have to reject it.
+cp -R decrypted other-review
+for change in '.run = "https://github.com/stanimirivanov/argus/actions/runs/42/attempts/2"' \
+              '.workflowRevision = "1111111111111111111111111111111111111111"'; do
+  jq "$change" decrypted/publisher.json > other-review/publisher.json
+  ssh-keygen -Y sign -q -f argus-fixture -n argus-registration-review-v1 \
+    < other-review/publisher.json > other-review/publisher.sig
+  reject bash "$verify_handoff" other-review "$work/allowed_signers" "${approvals[@]}"
+  grep -Fq 'The signed publisher metadata does not match' rejected.err
+done
+
+publish=("$rv" registration publish --store state --signers allowed_signers)
 discover=("$rv" registration discover --store state --provider stanimirivanov/perfeng-control-plane \
   --target "$target")
 printf '{"number":42,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n' > pr.json
@@ -102,6 +124,17 @@ envelope() {
   ssh-keygen -Y sign -q -f "$1" -n rv-registration-v1 < "$2" > signature
   jq -n --rawfile document "$2" --rawfile signature signature '{document:$document,signature:$signature}'
 }
+cp -R decrypted other-scope
+jq --arg target "$target-other" '.target = $target' approved.json > other-scope/registration.json
+envelope argus-fixture other-scope/registration.json > other-scope/registration-envelope.json
+other_digest=$(sha other-scope/registration.json)
+jq --arg digest "$other_digest" '.documentSHA256 = $digest' decrypted/publisher.json > other-scope/publisher.json
+ssh-keygen -Y sign -q -f argus-fixture -n argus-registration-review-v1 \
+  < other-scope/publisher.json > other-scope/publisher.sig
+reject bash "$verify_handoff" other-scope "$work/allowed_signers" \
+  "$revision" "$other_digest" "$policy_digest" "$workflow_revision" "$run" "$target"
+grep -Fq 'The signed registration target does not match' rejected.err
+
 envelope peer-fixture peer.json | "${publish[@]}" > peer-receipt.json
 jq --arg target "$target-other" '.id="other-target" | .target=$target' peer.json > other-target.json
 envelope peer-fixture other-target.json | "${publish[@]}" > other-target-receipt.json
