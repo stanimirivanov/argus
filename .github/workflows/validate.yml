@@ -75,6 +75,25 @@ jobs:
       - name: Run fast verification suite
         run: make verify
 
+      - name: Check out the reviewed Release Verification revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: stanimirivanov/release-verification
+          ref: 3b71af73a4314fabcb0c441a0e73d399ef4db8dc
+          path: .local/release-verification
+          persist-credentials: false
+
+      - name: Set up the Release Verification Go toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .local/release-verification/go.mod
+          cache: false
+
+      - name: Rehearse restricted Perfeng paired controls
+        run: |
+          go -C .local/release-verification build -mod=readonly -o "$RUNNER_TEMP/rv" ./cmd/rv
+          make perfeng-episode-check RV="$RUNNER_TEMP/rv"
+
   race:
     name: Race (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

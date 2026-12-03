@@ -316,6 +316,9 @@ baseline and candidate builds and approved `--seed` file. Omit
 `--single-page`. The catalog runner reports `single-page=false` and identifies
 the seed by its digest.
 
+Use the [paid episode procedure](perfeng-paid-episode.md) to enroll an exact
+production OCI pair once its distinct runner route is approved.
+
 Verify the altered-document and wrong-principal rejection cases through the
 approved instance under the operator's authorization. Verify that neither
 rejected submission issues a receipt or alters discovery. Retain restricted

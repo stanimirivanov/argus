@@ -24,7 +24,7 @@ editor, terminal, package manager, or host customization.
 
 | Tier | Environment | Contract |
 |:--|:--|:--|
-| Verified CI | Ubuntu 24.04 x86-64 with Bash | Every pull request MUST pass Linux `make verify` and `make race`, Linux `make supply-chain`, `make db-validate` against PostgreSQL 17.11 on Ubuntu, DBOS webhook integration, and the offline CI policy check. The reviewer confirms all applicable jobs passed before merge. |
+| Verified CI | Ubuntu 24.04 x86-64 with Bash | Every pull request MUST pass Linux `make verify`, `make perfeng-episode-check` and `make race`, Linux `make supply-chain`, `make db-validate` against PostgreSQL 17.11 on Ubuntu, DBOS webhook integration, and the offline CI policy check. The reviewer confirms all applicable jobs passed before merge. |
 | Supported local | Ubuntu 24.04 x86-64 with Bash | Contributors SHOULD be able to run the complete workflow. Reproducible platform defects are project defects. |
 | Best-effort | Other maintained Linux distributions, macOS, ARM64, and other shells | The project accepts fixes that preserve the verified lanes, but does not promise platform-specific diagnosis or make these environments release gates. |
 | Outside the contract | End-of-life operating systems or toolchains, 32-bit hosts, and environments that cannot execute the required checks | Contributors MAY use them for editing, but MUST verify through a supported environment or report checks as not run. |
@@ -48,6 +48,8 @@ actual pull-request check results before merge.
 | Go | The exact effective version in [`go.mod`](../../go.mod) | Build and test the control plane and run pinned Go-based quality tools. |
 | Node.js | 24.18.0 as declared by [`.node-version`](../../.node-version) | Author, generate, type-check, and test Effect Schema contracts. |
 | pnpm | 11.19.0 as declared by [`package.json`](../../package.json) | Reproduce the Node dependency graph from [`pnpm-lock.yaml`](../../pnpm-lock.yaml). |
+| Python and OpenSSH | Python 3.11 or newer and `ssh-keygen` with `-Y sign` and `-Y verify` | Run the synthetic Perfeng episode regression. |
+| Release Verification CLI | Build the reviewed public revision below or set `RV` to an equivalent reviewed build | Run registration discovery, matched live attempts, archive and cost import in `make validate`. |
 | GNU Make | 4.3 or newer | Provide the canonical command surface in the root [`Makefile`](../../Makefile). |
 | Shell | Bash on Linux | Run setup and Git commands. Make recipes intentionally avoid shell-specific syntax. |
 | Network | Required for initial tool resolution and fresh vulnerability data | Download dependencies pinned by Go and pnpm lock files, and query vulnerability databases. |
@@ -92,6 +94,16 @@ Confirm that:
 - Node.js reports 24.18.0 and pnpm reports 11.19.0;
 - GNU Make is version 4.3 or newer; and
 - Git is a maintained vendor release.
+
+Build the reviewed Release Verification CLI once before the acceptance suite.
+The pinned checkout uses its own Go version from its `go.mod`. Make uses
+`.local/rv` by default.
+
+~~~sh
+git clone https://github.com/stanimirivanov/release-verification.git .local/release-verification
+git -C .local/release-verification checkout --detach 3b71af73a4314fabcb0c441a0e73d399ef4db8dc
+GOTOOLCHAIN=auto go -C .local/release-verification build -mod=readonly -o "$PWD/.local/rv" ./cmd/rv
+~~~
 
 Resolve every pinned dependency, then format and run the complete acceptance
 suite:
@@ -165,7 +177,7 @@ Linux inner loop and remains network-independent after a successful
 bootstrap. Focused `make check` and `make test` targets remain available while
 editing. `make validate` is the required complete, non-mutating local
 acceptance suite; it additionally runs `make race`, `make supply-chain`, and
-the offline `make ci-policy-check`.
+the offline `make ci-policy-check` and `make perfeng-episode-check`.
 Database or persistence changes MUST also run `make db-validate` with
 `ARGUS_TEST_POSTGRES_URL` pointing to a disposable loopback PostgreSQL server.
 Run `make doctor` again after changing Go, Git, Make, the host OS, architecture,
