@@ -9,6 +9,7 @@ GO_LICENSES := $(QUALITY_TOOL) go-licenses
 QUALITY_GOVULNCHECK := go -C $(QUALITY_TOOLS_DIRECTORY) tool govulncheck
 QUALITY_GO_LICENSES := go -C $(QUALITY_TOOLS_DIRECTORY) tool go-licenses
 ACTIONLINT := go -C tools/actionlint tool actionlint
+RV ?= $(CURDIR)/.local/rv
 
 TOOL_PACKAGES := \
 	$(GOLANGCI_LINT_MODULE) \
@@ -36,7 +37,7 @@ TOOL_LICENSE_EXCEPTIONS := \
 
 .PHONY: help bootstrap doctor build binaries generate-contracts fmt fmt-check docs-check architecture-check ci-policy-check check test verify api-validate ui-validate race fuzz-smoke db-validate dbos-evaluate vuln license supply-chain validate
 
-.PHONY: predictive-validate
+.PHONY: predictive-validate perfeng-episode-check
 
 help:
 	@echo Argus engineering-foundation command surface
@@ -53,6 +54,7 @@ help:
 	@echo   make check  Run format, lint, static-analysis, and module checks
 	@echo   make test   Run ordinary tests without cached results
 	@echo   make verify  Run the fast network-independent development feedback loop
+	@echo   make perfeng-episode-check  Rehearse the restricted Perfeng paired control using RV
 	@echo   make predictive-validate  Run focused predictive evidence tests
 	@echo   make api-validate  Run the disposable Playwright API reference campaign
 	@echo   make ui-validate   Run the real Chromium browser execution campaign
@@ -180,4 +182,8 @@ license:
 
 supply-chain: vuln license
 
-validate: verify race supply-chain ci-policy-check
+perfeng-episode-check:
+	@test -x "$(RV)" || { echo 'Set RV to the executable from the reviewed Release Verification revision. See docs/integrations/perfeng-paid-episode.md.' >&2; exit 1; }
+	RV="$(abspath $(RV))" python3 -B -m unittest discover -s tools/perfeng-episode -v
+
+validate: verify race supply-chain ci-policy-check perfeng-episode-check

@@ -84,6 +84,7 @@ handoff.
 | `make vuln` | Go and production Node dependencies have no unaccepted known vulnerability | T2; network or current vulnerability caches | Security and dependency policy |
 | `make license` | Runtime dependencies satisfy the license allowlist | T2; bootstrapped dependency graphs | Dependency policy |
 | `make supply-chain` | Vulnerability and license sensors pass together | T2; same dependencies as `vuln` and `license` | Security and dependency policy |
+| `make perfeng-episode-check` | Frozen discovery, paired attempts, retries and metering reconcile through the real Release Verification CLI | T2; Python 3.11+, OpenSSH and reviewed local `rv` binary | [Paid episode procedure](../integrations/perfeng-paid-episode.md) |
 | `make validate` | The complete non-database acceptance aggregate passes, including verification, race, supply-chain, and offline CI policy sensors | T2; bootstrapped workspaces and vulnerability data | Repository maintainers |
 | `make db-validate` | Migrations and PostgreSQL integration behavior pass against an isolated test database | T3; explicitly configured loopback PostgreSQL 17 | Persistence and affected capabilities |
 | `make dbos-evaluate` | Durable webhook safety, real two-SDK compatibility hazards, measured overhead and guarded test-only retention | T3; Docker and pinned Go/tool dependencies; self-provisioned database and synthetic GitHub | Change workflow and ADR-0028; [verdict](dbos-evaluation-verdict.md) |
