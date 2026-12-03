@@ -97,8 +97,8 @@ jobs:
           jq . "$reviewed/eligibility.json"
           proposal="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$REVISION/docs/integrations"
           {
-            printf 'Review [registration](%s/perfeng-catalog-registration.json) at SHA-256 `%s`.\n' "$proposal" "$DOCUMENT_SHA"
-            printf 'Review [eligibility and route](%s/perfeng-catalog-registration-policy.json) at SHA-256 `%s`.\n' "$proposal" "$POLICY_SHA"
+            printf "Review [registration](%s/perfeng-catalog-registration.json) at SHA-256 \`%s\`.\n" "$proposal" "$DOCUMENT_SHA"
+            printf "Review [eligibility and route](%s/perfeng-catalog-registration-policy.json) at SHA-256 \`%s\`.\n" "$proposal" "$POLICY_SHA"
             printf 'Review [publisher checkout](%s/%s/tree/%s). The pinned Argus runner digest was reproduced.\n' \
               "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
             printf 'Retain the [reviewed publisher run attempt](%s/%s/actions/runs/%s/attempts/%s).\n' \
