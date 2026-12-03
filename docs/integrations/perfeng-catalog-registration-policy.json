@@ -1,0 +1,10 @@
+{
+  "argusRevision": "05a2f951f1100db60fe0f889a12047931558cf47",
+  "required": true,
+  "criticality": "unknown",
+  "route": {
+    "owner": "stanimirivanov",
+    "consumer": "stanimirivanov/argus",
+    "runner": "argus-catalog-ci"
+  }
+}

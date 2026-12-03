@@ -1,0 +1,15 @@
+{
+  "id": "continuation",
+  "owner": "stanimirivanov",
+  "consumer": "stanimirivanov/argus",
+  "consumerRevision": "6d8485f34acae318b39598015b2acbcc433f88e93df2df1ea4e0b8beecb81329",
+  "provider": "stanimirivanov/perfeng-control-plane",
+  "target": "performance-catalog",
+  "assertion": "The catalog reader follows continuation and accepts the complete two-page snapshot with the checkout-smoke profile and its approved baseline on the final page",
+  "assertionRevision": "6d8485f34acae318b39598015b2acbcc433f88e93df2df1ea4e0b8beecb81329",
+  "runner": "argus-catalog-ci",
+  "disclosure": {
+    "audience": ["benchmark-reviewers"],
+    "fields": ["outcome"]
+  }
+}
