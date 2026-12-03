@@ -1,0 +1,164 @@
+name: Perfeng catalog registration publisher
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Argus commit containing the reviewed proposal
+        required: true
+        type: string
+      document_sha256:
+        description: SHA-256 of the exact reviewed registration bytes
+        required: true
+        type: string
+      policy_sha256:
+        description: SHA-256 of the exact reviewed eligibility and route bytes
+        required: true
+        type: string
+      operation:
+        description: Request owner review
+        type: choice
+        options: [request, sign]
+        default: request
+permissions: {}
+
+jobs:
+  request:
+    if: github.repository == 'stanimirivanov/argus' && github.ref == 'refs/heads/main' && github.actor == 'stanimirivanov' && inputs.operation == 'request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the approval job as GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+          POLICY_SHA: ${{ inputs.policy_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ $REVISION =~ ^[0-9a-f]{40}$ && $DOCUMENT_SHA =~ ^[0-9a-f]{64}$ && $POLICY_SHA =~ ^[0-9a-f]{64}$ ]]
+          gh workflow run perfeng-catalog-registration.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f operation=sign -f revision="$REVISION" -f document_sha256="$DOCUMENT_SHA" -f policy_sha256="$POLICY_SHA"
+
+  preview:
+    if: github.repository == 'stanimirivanov/argus' && github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && inputs.operation == 'sign'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read the reviewed proposal and pinned Argus source
+        env:
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+          POLICY_SHA: ${{ inputs.policy_sha256 }}
+        run: |
+          set -euo pipefail
+          reviewed="$RUNNER_TEMP/reviewed-registration"
+          source="$RUNNER_TEMP/argus-runner-source"
+          bash scripts/read-perfeng-catalog-registration.sh "$REVISION" "$DOCUMENT_SHA" "$POLICY_SHA" "$reviewed"
+          mkdir -- "$source"
+          argus_revision=$(jq -er .argusRevision "$reviewed/eligibility.json")
+          git archive "$argus_revision" | tar -xf - -C "$source"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: ${{ runner.temp }}/argus-runner-source/go.mod
+          cache: false
+      - name: Reproduce the pinned runner
+        working-directory: ${{ runner.temp }}/argus-runner-source
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+          GOAMD64: v1
+        run: |
+          set -euo pipefail
+          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/argus-catalog" ./cmd/performance-catalog-pilot
+          runner_sha=$(sha256sum < "$RUNNER_TEMP/argus-catalog" | cut -d ' ' -f 1)
+          jq -e --arg sha "$runner_sha" '.assertionRevision == $sha and .consumerRevision == $sha' \
+            "$RUNNER_TEMP/reviewed-registration/registration.json"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: stanimirivanov/release-verification
+          ref: 3b71af73a4314fabcb0c441a0e73d399ef4db8dc
+          path: release-verification
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: release-verification/go.mod
+          cache: false
+      - name: Preview the registration and link the owner review
+        working-directory: release-verification
+        env:
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+          POLICY_SHA: ${{ inputs.policy_sha256 }}
+        run: |
+          set -euo pipefail
+          reviewed="$RUNNER_TEMP/reviewed-registration"
+          go run ./cmd/rv registration preview < "$reviewed/registration.json"
+          jq . "$reviewed/eligibility.json"
+          proposal="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$REVISION/docs/integrations"
+          {
+            printf 'Review [registration](%s/perfeng-catalog-registration.json) at SHA-256 `%s`.\n' "$proposal" "$DOCUMENT_SHA"
+            printf 'Review [eligibility and route](%s/perfeng-catalog-registration-policy.json) at SHA-256 `%s`.\n' "$proposal" "$POLICY_SHA"
+            printf 'Review [publisher checkout](%s/%s/tree/%s). The pinned Argus runner digest was reproduced.\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    needs: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    environment:
+      name: perfeng-registration-publisher
+      url: ${{ github.server_url }}/${{ github.repository }}/blob/${{ inputs.revision }}/docs/integrations/perfeng-catalog-registration.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load the exact proposal and verify the publisher is configured
+        env:
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+          POLICY_SHA: ${{ inputs.policy_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          pins=docs/integrations
+          if [[ ! -s "$pins/perfeng-catalog-registration-publisher.pub" || ! -s "$pins/perfeng-catalog-registry-recipient.pem" ]]; then
+            echo 'The owner and registry operator must pin the signer public key and registry recipient certificate on main' >&2
+            exit 1
+          fi
+          reviewed="$RUNNER_TEMP/reviewed-registration"
+          bash scripts/read-perfeng-catalog-registration.sh "$REVISION" "$DOCUMENT_SHA" "$POLICY_SHA" "$reviewed"
+          jq -n --arg revision "$REVISION" --arg digest "$DOCUMENT_SHA" --arg policy "$POLICY_SHA" \
+            --arg workflowRevision "$GITHUB_SHA" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            '{revision:$revision,documentSHA256:$digest,policySHA256:$policy,workflowRevision:$workflowRevision,run:$run}' \
+            > "$reviewed/publisher.json"
+      - name: Sign and seal the handoff for the registry operator
+        env:
+          PUBLISHER_KEY: ${{ secrets.RV_ARGUS_REGISTRATION_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          pins=docs/integrations
+          bash scripts/sign-perfeng-catalog-registration.sh "$RUNNER_TEMP/reviewed-registration" \
+            "$pins/perfeng-catalog-registration-publisher.pub" "$pins/perfeng-catalog-registry-recipient.pem" \
+            "$RUNNER_TEMP/argus-registration.cms"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sealed-perfeng-catalog-registration
+          path: ${{ runner.temp }}/argus-registration.cms
+          if-no-files-found: error
