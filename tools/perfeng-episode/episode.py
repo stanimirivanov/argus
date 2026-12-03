@@ -7,14 +7,19 @@ validation. This entry point binds those inputs to the Argus operator's review.
 
 import argparse
 import base64
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import selectors
+import signal
 import stat
 import subprocess
+import tempfile
+import time
 from datetime import datetime, timezone
 
 PROVIDER = "stanimirivanov/perfeng-control-plane"
@@ -89,9 +94,39 @@ def file_digest(path):
         return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def retain(path, raw):
-    with path.open("xb") as stream:
+    # Publish only complete originals, and reject existing destination files.
+    with tempfile.NamedTemporaryFile(prefix=".pending-", dir=path.parent) as stream:
         stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.link(stream.name, path)
+        sync_directory(path.parent)
+
+
+@contextmanager
+def publish_directory(path):
+    require(not os.path.lexists(path), "retained output already exists")
+    with tempfile.TemporaryDirectory(prefix=".pending-", dir=path.parent) as temporary:
+        stage = Path(temporary)
+        yield stage
+        require(not os.path.lexists(path), "retained output already exists")
+        # A concurrent publication has a nonempty directory, which rename
+        # cannot replace even if it won the race after the existence check.
+        stage.rename(path)
+        sync_directory(path.parent)
+
+
+def committed_attempts(attempts):
+    return sorted(path for path in attempts.iterdir() if not path.name.startswith(".pending-"))
 
 
 class Evidence:
@@ -114,15 +149,43 @@ class Evidence:
         return decode(self.raw(ref))
 
 
-def rv(args, data, *operation, cwd=None, variables=None):
+def rv(args, data, *operation, cwd=None, variables=None, lock=None):
     command = [str(args.rv.absolute()), *map(str, operation)]
     # Only route inputs enter the child environment. Runner credentials and
     # state belong to the approved isolated route, not to the evidence host.
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "TZ": "UTC", **(variables or {})}
-    result = subprocess.run(command, input=data, capture_output=True, check=False,
-                            env=env, cwd=cwd, timeout=150)
-    require(result.returncode == 0, "Release Verification rejected the private inputs")
-    return result.stdout
+    deadline = time.monotonic() + 150
+    # Keep the attempt lock while a live child can still commit deliveries,
+    # including when the capture process ends before the child.
+    inherited = () if lock is None else (lock.fileno(),)
+    with tempfile.TemporaryFile() as request:
+        request.write(data)
+        request.seek(0)
+        with (
+            subprocess.Popen(command, stdin=request, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=env, cwd=cwd, start_new_session=True, pass_fds=inherited) as process,
+            selectors.DefaultSelector() as selector,
+        ):
+            selector.register(process.stdout, selectors.EVENT_READ)
+            result = bytearray()
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    require(remaining > 0 and selector.select(remaining), "Release Verification timed out")
+                    chunk = os.read(process.stdout.fileno(), min(1 << 20, MAX_DOCUMENT + 1 - len(result)))
+                    if not chunk:
+                        break
+                    result.extend(chunk)
+                    require(len(result) <= MAX_DOCUMENT, "Release Verification exceeded the document size limit")
+                require(process.wait(timeout=max(0, deadline - time.monotonic())) == 0,
+                        "Release Verification rejected the private inputs")
+            except (Invalid, OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+    return bytes(result)
 
 
 def cohort(mode):
@@ -193,7 +256,7 @@ def selected_pair(handoff, sequence):
     return row, control
 
 
-def select_revision(objects, handoff, sequence):
+def select_revision(objects, handoff, sequence, reviewed_gaps):
     ledger = handoff["ledger"]
     revisions = ledger["revisions"]
     require(ledger["provider"] == PROVIDER and ledger["consumer"] == CONSUMER and revisions
@@ -207,8 +270,24 @@ def select_revision(objects, handoff, sequence):
             "producer handoff does not account for every eligible ledger row")
     row, control = selected_pair(handoff, sequence)
     exact_pair(objects, handoff, row, control)
-    gaps = [{"sequence": earlier["sequence"], "reason": "; ".join(earlier["gaps"])
-             or "original pre-merge enrollment unavailable"} for earlier in controls if earlier["sequence"] != sequence]
+    reviewed = {gap["sequence"]: gap for gap in reviewed_gaps}
+    require(len(reviewed) == len(reviewed_gaps), "duplicate reviewed enrollment gap")
+    gaps = []
+    for other_row, other in zip(expected, controls):
+        other_sequence = other["sequence"]
+        if other_sequence == sequence:
+            continue
+        if other["gaps"]:
+            gaps.append({"sequence": other_sequence, "reason": "; ".join(other["gaps"])})
+            continue
+        gap = reviewed.pop(other_sequence, None)
+        require(gap is not None and gap["event"] == other["event"] and gap["reason"].strip()
+                and other_row["buildReceipt"] == other["buildReceipt"],
+                "verified eligible builds without enrollment require a reviewed enrollment gap for the original event")
+        objects.raw(other_row["buildReceipt"])
+        objects.raw(gap["evidence"])
+        gaps.append({"sequence": other_sequence, "reason": gap["reason"], "evidence": gap["evidence"]})
+    require(not reviewed, "reviewed enrollment gap does not correspond to an unenrolled verified pair")
     return row, control["request"], gaps
 
 
@@ -270,8 +349,11 @@ def prepare(args, objects):
     policy = objects.document(args.inputs)
     require(WORKFLOW.fullmatch(policy["workflow"]) and policy["workerClass"].strip(),
             "expected one exact reviewed Argus workflow and worker class")
+    if args.mode == "paid":
+        max_age = policy.get("maxProviderObservationAgeSeconds")
+        require(type(max_age) is int and max_age > 0, "paid inputs require a positive reviewed provider observation age")
     handoff = objects.document(policy["handoff"])
-    row, request, unenrolled_gaps = select_revision(objects, handoff, args.sequence)
+    row, request, unenrolled_gaps = select_revision(objects, handoff, args.sequence, policy.get("enrollmentGaps", []))
     registry = private(args.registry, directory=True)
     require(not args.episode.exists(), "episode directory already exists")
     args.episode.mkdir(mode=0o700)
@@ -313,19 +395,22 @@ def assert_digest(path, ref):
 
 def verify_signed(objects, signers, principal, envelope):
     raw = objects.raw(envelope["document"])
-    signature = objects.file(envelope["signature"])
-    objects.raw(envelope["signature"])
-    result = subprocess.run(
-        ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", signers, "-I", principal,
-         "-n", "argus-perfeng-episode-v1", "-s", signature],
-        input=raw, capture_output=True, check=False, timeout=15)
+    with tempfile.NamedTemporaryFile() as signature:
+        signature.write(objects.raw(envelope["signature"]))
+        signature.flush()
+        result = subprocess.run(
+            ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", signers, "-I", principal,
+             "-n", "argus-perfeng-episode-v1", "-s", signature.name],
+            input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=15)
     require(result.returncode == 0, "required owner, custodian or worker signature is invalid")
     return decode(raw)
 
 
 def authorize(args, objects):
     private(args.episode, directory=True)
-    require(stat.S_ISREG(args.signers.lstat().st_mode), "expected independent allowed signers")
+    signers_mode = args.signers.lstat().st_mode
+    require(stat.S_ISREG(signers_mode) and not signers_mode & 0o022,
+            "expected independent allowed signers with no group or world write access")
     prepared = decode(assert_digest(args.episode / "prepared.json", args.prepared))
     require(file_digest(args.rv) == prepared["rv"], "reviewed Release Verification executable changed")
     policy = objects.document(prepared["inputs"])
@@ -333,6 +418,9 @@ def authorize(args, objects):
     enrollment = decode(assert_digest(args.episode / "frozen-enrollment.json", prepared["frozenEnrollment"]))
     require(enrollment == prepared["enrollment"], "frozen enrollment differs from the original review")
     assert_digest(args.episode / "ledger.json", prepared["ledger"])
+    for gap in prepared["unenrolledGaps"]:
+        if "evidence" in gap:
+            objects.raw(gap["evidence"])
     row, _ = selected_pair(handoff, prepared["sequence"])
     authorization = objects.document(args.authorization)
     approval = verify_signed(objects, args.signers, "argus-perfeng-owner", authorization["owner"])
@@ -364,7 +452,7 @@ def worker_attempt(args, objects, prepared, policy, row, closure):
     attempt = worker["runAttempt"]
     if prepared["mode"] == "rehearsal":
         require(re.fullmatch(r"rehearsal/[1-9][0-9]*", attempt), "expected a rehearsal run identity")
-        return attempt
+        return attempt, None
     env = os.environ
     workflow = env["GITHUB_WORKFLOW_REF"].removesuffix("@refs/heads/main") + "@" + env["GITHUB_WORKFLOW_SHA"]
     require(env["GITHUB_REPOSITORY"] == CONSUMER and env["GITHUB_REF"] == "refs/heads/main"
@@ -376,15 +464,48 @@ def worker_attempt(args, objects, prepared, policy, row, closure):
             and attempt == f"https://github.com/{CONSUMER}/actions/runs/{run}/attempts/{retry}",
             "worker authorization does not match the current CI run attempt")
     original_run = objects.document(worker["run"])
+    filename = policy["workflow"].split("/", 2)[2].split("@")[0]
     require(original_run["id"] == int(run) and original_run["run_attempt"] == int(retry)
             and original_run["repository"]["full_name"] == CONSUMER and original_run["head_sha"] == env["GITHUB_WORKFLOW_SHA"]
-            and original_run["path"] == policy["workflow"].split("/", 2)[2].split("@")[0]
+            and original_run["path"] in (filename, filename + "@main", filename + "@refs/heads/main")
             and original_run["status"] == "in_progress", "worker approval omits the original active CI attempt")
     observed_at = stamp(worker["providerObservedAt"])
     require(max(stamp(original_run["run_started_at"]), stamp(closure["closedAt"])) <= observed_at <= stamp(now())
             and provider_open(objects.document(worker["providerState"]), row),
             "current provider observation does not show the approved exact revision open")
-    return attempt
+    return attempt, observed_at
+
+
+def require_fresh(policy, observed_at):
+    if observed_at is not None:
+        age = (datetime.now(timezone.utc) - observed_at).total_seconds()
+        require(0 <= age <= policy["maxProviderObservationAgeSeconds"],
+                "provider-open observation expired under the reviewed age limit")
+
+
+def stage_objects(objects, enrollment, row, stage):
+    receipt = row["buildReceipt"]
+    pair = objects.document(receipt)
+    refs = {receipt}
+    for check in enrollment["eligible"]:
+        refs.update((check["seed"], check["environment"]))
+    for ref in refs:
+        path = stage / ref[7:]
+        retain(path, objects.raw(ref))
+        path.chmod(0o400)
+    for side in ("baseline", "candidate"):
+        ref = pair[side]["artifact"]
+        path = stage / ref[7:]
+        if path.exists():
+            continue
+        checksum = hashlib.sha256()
+        with objects.file(ref).open("rb") as source, path.open("xb") as target:
+            for chunk in iter(lambda: source.read(1 << 20), b""):
+                checksum.update(chunk)
+                target.write(chunk)
+        require("sha256:" + checksum.hexdigest() == ref, "OCI archive digest mismatch")
+        path.chmod(0o400)
+    return pair
 
 
 def capture(args, objects):
@@ -406,7 +527,15 @@ def capture(args, objects):
         require(stat.S_ISREG(executable.lstat().st_mode) and os.access(executable, os.X_OK)
                 and file_digest(executable) == approved_routes[route_key(route)]["executable"],
                 "reviewed route executable changed or is unavailable")
-    attempt = worker_attempt(args, objects, prepared, policy, row, closure)
+    with tempfile.TemporaryDirectory(prefix=".inputs-", dir=args.episode) as staged:
+        stage = Path(staged)
+        pair = stage_objects(objects, enrollment, row, stage)
+        attempt, observed_at = worker_attempt(args, objects, prepared, policy, row, closure)
+        require_fresh(policy, observed_at)
+        capture_attempt(args, prepared, policy, row, stage, pair, attempt, observed_at)
+
+
+def capture_attempt(args, prepared, policy, row, stage, pair, attempt, observed_at):
     attempts = args.episode / "attempts"
     evidence = args.episode / "live"
     for path in (attempts, evidence):
@@ -414,14 +543,14 @@ def capture(args, objects):
         private(path, directory=True)
     with (args.episode / ".run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        history = sorted(attempts.iterdir())
-        require(attempt not in {decode(read(path / "run.json"))["runAttempt"] for path in history},
+        history = committed_attempts(attempts)
+        require(attempt not in {decode(read(private(path, directory=True) / "run.json"))["runAttempt"] for path in history},
                 "this immutable run attempt was already recorded")
         output = attempts / f"{len(history) + 1:06d}"
-        output.mkdir(mode=0o700)
-        retain(output / "run.json", encode({"worker": args.worker, "runAttempt": attempt,
-                                           "authorization": args.authorization, "startedAt": now()}))
-        capture_checks(args, objects, prepared, policy, row, output, evidence, attempt)
+        with publish_directory(output) as pending:
+            retain(pending / "run.json", encode({"worker": args.worker, "runAttempt": attempt,
+                                                "authorization": args.authorization, "startedAt": now()}))
+        capture_checks(args, prepared, policy, row, output, evidence, stage, pair, attempt, observed_at, lock)
 
 
 def prerequisite_order(checks):
@@ -434,15 +563,14 @@ def prerequisite_order(checks):
             yield row
 
 
-def capture_checks(args, objects, prepared, policy, row, output, evidence, attempt):
+def capture_checks(args, prepared, policy, row, output, evidence, stage, pair, attempt, observed_at, lock):
     enrollment = prepared["enrollment"]
     registry = args.episode / "registry"
     receipt = row["buildReceipt"]
-    pair = objects.document(receipt)
     inputs = {
-        "ARGUS_PERFENG_BUILD_RECEIPT": str(objects.file(receipt)),
-        "ARGUS_PERFENG_BASELINE_ARCHIVE": str(objects.file(pair["baseline"]["artifact"])),
-        "ARGUS_PERFENG_CANDIDATE_ARCHIVE": str(objects.file(pair["candidate"]["artifact"])),
+        "ARGUS_PERFENG_BUILD_RECEIPT": str(stage / receipt[7:]),
+        "ARGUS_PERFENG_BASELINE_ARCHIVE": str(stage / pair["baseline"]["artifact"][7:]),
+        "ARGUS_PERFENG_CANDIDATE_ARCHIVE": str(stage / pair["candidate"]["artifact"][7:]),
         "ARGUS_PERFENG_RUN_ATTEMPT": attempt,
     }
     receipts = paired_receipts(enrollment)
@@ -451,20 +579,23 @@ def capture_checks(args, objects, prepared, policy, row, output, evidence, attem
         key = check["registrationIdentity"]
         request = {k: enrollment[k] for k in ("pullRequest", "base", "baselineSHA256", "candidateSHA256")}
         request.update(registrationIdentity=key, scenario=check["scenario"])
-        variables = {**inputs, "ARGUS_PERFENG_SEED": str(objects.file(check["seed"])),
-                     "ARGUS_PERFENG_ENVIRONMENT": str(objects.file(check["environment"]))}
+        variables = {**inputs, "ARGUS_PERFENG_SEED": str(stage / check["seed"][7:]),
+                     "ARGUS_PERFENG_ENVIRONMENT": str(stage / check["environment"][7:])}
         work = output / f"check-{index}"
         work.mkdir(mode=0o700)
         variables["ARGUS_PERFENG_IMAGE_EVIDENCE"] = str(work / "images.json")
+        # rv live resolves the receipt from this same frozen registry copy.
+        assert_digest(registry / "index.json", prepared["registry"])
+        assert_digest(args.episode / "routes.json", prepared["routes"])
+        require_fresh(policy, observed_at)
         try:
-            # rv live resolves the receipt from this same frozen registry copy.
-            assert_digest(registry / "index.json", prepared["registry"])
-            assert_digest(args.episode / "routes.json", prepared["routes"])
             report = rv(args, encode(request), "live", "--store", registry, "--provider", PROVIDER,
                         "--target", policy["target"], "--routes", args.episode / "routes.json",
-                        "--evidence", evidence, cwd=work, variables=variables)
-            retain(output / f"report-{index}.json", report)
+                        "--evidence", evidence, cwd=work, variables=variables, lock=lock)
             parsed = decode(report)
+            require(isinstance(parsed["request"], dict) and isinstance(parsed["attempts"], list),
+                    "Release Verification returned an invalid report")
+            retain(output / f"report-{index}.json", report)
             require(report_matches(parsed, enrollment, check, receipts[key]),
                     "returned request differs from the frozen episode")
             if prepared["mode"] == "paid":
@@ -482,25 +613,31 @@ def paired_receipts(enrollment):
 
 def image_proofs(attempts, check, pair):
     proofs, conflicts, digests = {}, set(), set()
-    for attempt in sorted(attempts.iterdir()):
+    for attempt in committed_attempts(attempts):
         path = attempt / f"check-{check}" / "images.json"
         if not path.exists():
             continue
-        raw = read(path)
-        digests.add(digest(raw))
         try:
+            raw = read(path)
+            digests.add(digest(raw))
             images = decode(raw)["images"]
             require(isinstance(images, list), "expected an array of image evidence")
+            parsed = []
             for image in images:
                 pin = pair[image["side"]]
                 key = (image["producer"], image["attemptID"], image["side"])
+                require(all(isinstance(part, str) for part in key), "expected image evidence identity")
                 matches = (image["os"] == "linux" and image["architecture"] == "amd64"
                            and all(image[field] == pin[field] for field in ("artifact", "manifest", "config")))
-                previous = proofs.setdefault(key, image)
-                if not matches or previous != image:
-                    conflicts.add(key)
-        except (Invalid, AttributeError, KeyError, TypeError, ValueError):
-            return {}, sorted(digests)
+                parsed.append((key, image, matches))
+        except (Invalid, OSError, AttributeError, KeyError, TypeError, ValueError, RecursionError):
+            # An interrupted route can leave a partial image record. Valid
+            # originals still contribute evidence and conflicts across retries.
+            continue
+        for key, image, matches in parsed:
+            previous = proofs.setdefault(key, image)
+            if not matches or previous != image:
+                conflicts.add(key)
     return {key: proof for key, proof in proofs.items() if key not in conflicts}, sorted(digests)
 
 
@@ -527,7 +664,7 @@ def capture_history(args, objects, prepared, policy, pair):
     latest, history, completed = {}, [], []
     checks = list(prerequisite_order(enrollment["eligible"]))
     proofs = {index: image_proofs(attempts, index, pair) for index in range(1, len(checks) + 1)} if prepared["mode"] == "paid" else {}
-    for attempt in sorted(attempts.iterdir()):
+    for attempt in committed_attempts(attempts):
         private(attempt, directory=True)
         run = decode(read(attempt / "run.json"))
         worker_ref = run["worker"]
@@ -569,7 +706,10 @@ def build_stream(ledger, raw, prepared, policy, source, approval, export):
     revisions = [dict(row) for row in ledger["revisions"]]
     by_sequence = {row["sequence"]: row for row in revisions}
     for gap in prepared["unenrolledGaps"]:
-        by_sequence[gap["sequence"]]["reason"] = gap["reason"]
+        reason = gap["reason"]
+        if "evidence" in gap:
+            reason += f" (original evidence {gap['evidence']})"
+        by_sequence[gap["sequence"]]["reason"] = reason
     selected = by_sequence[prepared["sequence"]]
     selected.pop("linkedPullRequests", None)  # rv expects archived links in lineage.
     selected["enrollment"] = source
@@ -606,22 +746,22 @@ def finish(args, objects):
         imported = rv(args, encode({"archive": archive, "workflow": policy["workflow"],
                                     "workerClass": policy["workerClass"], "export": export}),
                       "benchmark", "import-costs")
-    args.output.mkdir(mode=0o700)
-    retain(args.output / "reports.json", reports)
-    retain(args.output / "enrollment.json", encode(source))
-    retain(args.output / "archive.json", raw_archive)
-    if imported is not None:
-        retain(args.output / "cost-import.json", imported)
-    status = {"mode": prepared["mode"], "prepared": args.prepared, "authorization": args.authorization,
-              "completion": args.completion, "billing": args.billing, "routeGaps": prepared["routeGaps"],
-              "controlComplete": archive["controlComplete"] and args.completion is not None,
-              "costReceiptAvailable": export is not None}
-    retain(args.output / "status.json", encode(status))
-    if prepared["mode"] == "paid":
-        approval = objects.document(args.authorization)["owner"]["document"]
-        ledger_raw = assert_digest(args.episode / "ledger.json", prepared["ledger"])
-        stream = build_stream(handoff["ledger"], ledger_raw, prepared, policy, source, approval, export)
-        retain(args.output / "intake-stream.json", encode(stream))
+    with publish_directory(args.output) as output:
+        retain(output / "reports.json", reports)
+        retain(output / "enrollment.json", encode(source))
+        retain(output / "archive.json", raw_archive)
+        if imported is not None:
+            retain(output / "cost-import.json", imported)
+        status = {"mode": prepared["mode"], "prepared": args.prepared, "authorization": args.authorization,
+                  "completion": args.completion, "billing": args.billing, "routeGaps": prepared["routeGaps"],
+                  "controlComplete": archive["controlComplete"] and args.completion is not None,
+                  "costReceiptAvailable": export is not None}
+        retain(output / "status.json", encode(status))
+        if prepared["mode"] == "paid":
+            approval = objects.document(args.authorization)["owner"]["document"]
+            ledger_raw = assert_digest(args.episode / "ledger.json", prepared["ledger"])
+            stream = build_stream(handoff["ledger"], ledger_raw, prepared, policy, source, approval, export)
+            retain(output / "intake-stream.json", encode(stream))
 
 
 def main():
@@ -656,7 +796,7 @@ def main():
         handlers[args.action](args, objects)
     except Invalid as error:
         parser.exit(1, f"episode: {error}\n")
-    except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError, subprocess.TimeoutExpired):
+    except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError, RecursionError, subprocess.TimeoutExpired):
         parser.exit(1, "episode: private evidence is incomplete, malformed or unavailable\n")
 
 

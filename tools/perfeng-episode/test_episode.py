@@ -55,11 +55,17 @@ class EpisodeTest(unittest.TestCase):
 import json
 import os
 import sys
+from pathlib import Path
 request = json.load(sys.stdin)
 registration = request["receipt"]["registration"]
 run = os.environ["ARGUS_PERFENG_RUN_ATTEMPT"]
 assert "EPISODE_TEST_SECRET" not in os.environ
 assert os.environ["ARGUS_PERFENG_BASELINE_ARCHIVE"] and os.environ["ARGUS_PERFENG_CANDIDATE_ARCHIVE"]
+for name, text in (("SEED", "seed"), ("ENVIRONMENT", "isolated linux/amd64")):
+    staged = Path(os.environ["ARGUS_PERFENG_" + name])
+    assert staged.parent.name != "objects"
+    assert staged.stat().st_mode & 0o277 == 0
+    assert json.loads(staged.read_bytes()) == {"fixture": text}
 attempts = []
 for side in ("baseline", "candidate"):
     interrupted = side == "candidate" and run == "rehearsal/1"
@@ -70,12 +76,19 @@ for side in ("baseline", "candidate"):
                      "assertionRevision": registration["assertionRevision"], **request["scenario"],
                      "outcome": "interrupted" if interrupted else "passed",
                      "output": None if interrupted else {"catalog": "accepted"}})
+if run.startswith("https://"):
+    receipt = json.loads(Path(os.environ["ARGUS_PERFENG_BUILD_RECEIPT"]).read_bytes())
+    proofs = [{"producer": attempt["producer"], "attemptID": attempt["attemptID"], "side": attempt["side"],
+               "os": "linux", "architecture": "amd64",
+               **{field: receipt[attempt["side"]][field] for field in ("artifact", "manifest", "config")}}
+              for attempt in attempts]
+    Path(os.environ["ARGUS_PERFENG_IMAGE_EVIDENCE"]).write_text(json.dumps({"images": proofs}))
 json.dump({"attempts": attempts}, sys.stdout)
 ''')
         self.command.chmod(0o700)
 
-    def call(self, *args, data=None, env=None):
-        return subprocess.run(args, input=data, capture_output=True, check=False, env=env)
+    def call(self, *args, data=None, env=None, timeout=None):
+        return subprocess.run(args, input=data, capture_output=True, check=False, env=env, timeout=timeout)
 
     def retain(self, value):
         raw = value if isinstance(value, bytes) else encode(value)
@@ -162,17 +175,36 @@ json.dump({"attempts": attempts}, sys.stdout)
     def options(self):
         return ["--objects", self.objects, "--episode", self.episode, "--rv", self.rv]
 
-    def prep(self, *, formats=("fixture/v1",), mode="rehearsal", later_delivery=False):
+    def prep(self, *, formats=("fixture/v1",), mode="rehearsal", later_delivery=False,
+             provider_max_age=60, prior_build=False, review_prior=False, succeeds=True, env=None):
         checks = [self.register("continuation", True, "argus-catalog-ci"),
                   self.register("single-page", False, "argus-single-page-ci")]
         routes = [{"owner": OWNER, "consumer": CONSUMER, "runner": runner, "command": [str(self.command)],
                    "executable": digest(self.command.read_bytes()), "providerFormat": fmt}
                   for runner, fmt in zip(("argus-catalog-ci", "argus-single-page-ci"), formats)]
-        self.inputs = self.retain({"handoff": self.handoff(later_delivery), "target": TARGET, "eligible": checks,
-                                   "workflow": f"{CONSUMER}/.github/workflows/perfeng-paid.yml@{'e' * 40}",
-                                   "workerClass": "argus-perfeng-paid", "routes": self.retain(routes)})
+        handoff = self.handoff(later_delivery)
+        policy = {"handoff": handoff, "target": TARGET, "eligible": checks,
+                  "workflow": f"{CONSUMER}/.github/workflows/perfeng-paid.yml@{'e' * 40}",
+                  "workerClass": "argus-perfeng-paid", "routes": self.retain(routes)}
+        if mode == "paid" and provider_max_age is not None:
+            policy["maxProviderObservationAgeSeconds"] = provider_max_age
+        if prior_build:
+            original = json.loads((self.objects / handoff[7:]).read_bytes())
+            prior = original["ledger"]["revisions"][0]
+            receipt = self.retain({"build": "earlier verified baseline and candidate"})
+            prior["buildReceipt"] = receipt
+            original["handoff"][0].update(buildReceipt=receipt, gaps=[])
+            policy["handoff"] = self.retain(original)
+            if review_prior:
+                evidence = self.retain(b"original restricted queue receipt explaining missing enrollment")
+                policy["enrollmentGaps"] = [{"sequence": 1, "event": prior["event"], "evidence": evidence,
+                                             "reason": "Approved runner queue was unavailable before merge"}]
+        self.inputs = self.retain(policy)
         result = self.call("python3", TOOL, "prepare", *self.options(), "--registry", self.registry,
-                           "--inputs", self.inputs, "--sequence", "2", "--mode", mode)
+                           "--inputs", self.inputs, "--sequence", "2", "--mode", mode, env=env)
+        if not succeeds:
+            self.assertNotEqual(result.returncode, 0)
+            return result
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads((self.episode / "prepared.json").read_bytes())
 
@@ -191,10 +223,10 @@ json.dump({"attempts": attempts}, sys.stdout)
         raw, sig = self.sign(value, "argus-perfeng-episode-v1")
         return {"document": self.retain(raw), "signature": self.retain(sig)}
 
-    def authorization(self, prepared):
+    def authorization(self, prepared, *, timestamp=None):
         self.prepared_ref = digest((self.episode / "prepared.json").read_bytes())
         row = self.selected
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = timestamp or datetime.now(timezone.utc).isoformat()
         provider_state = self.retain({"number": PR["number"], "state": "open", "merged_at": None,
                                       "base": {"sha": BASE, "ref": "main", "repo": {"full_name": PROVIDER}},
                                       "head": {"sha": HEAD}})
@@ -210,13 +242,13 @@ json.dump({"attempts": attempts}, sys.stdout)
         return [*self.options(), "--prepared", self.prepared_ref, "--authorization", authorization,
                 "--signers", self.signers]
 
-    def capture(self, authorization, attempt):
+    def capture(self, authorization, attempt, *, timeout=None):
         inputs = json.loads((self.objects / self.inputs[7:]).read_bytes())
         run = self.signed({"prepared": self.prepared_ref, "authorization": authorization,
                            "workflow": inputs["workflow"], "workerClass": inputs["workerClass"],
                            "runAttempt": f"rehearsal/{attempt}"})
         return self.call("python3", TOOL, "capture", *self.authorized_options(authorization),
-                         "--worker", self.retain(run), env=os.environ | {"EPISODE_TEST_SECRET": "hidden"})
+                         "--worker", self.retain(run), env=os.environ | {"EPISODE_TEST_SECRET": "hidden"}, timeout=timeout)
 
     def test_runs_required_and_optional_with_retained_interrupted_retry(self):
         prepared = self.prep(formats=("fixture/v1", "fixture/v1"))
@@ -301,18 +333,16 @@ json.dump({"attempts": attempts}, sys.stdout)
         self.assertIn(b"prepared evidence no longer matches", result.stderr)
         self.assertFalse((self.episode / "attempts").exists())
 
-    def test_paid_dispatch_rejects_a_moved_head_before_running_any_route(self):
-        prepared = self.prep(formats=("oci-archive/v1", "oci-archive/v1"), mode="paid")
-        authorization = self.authorization(prepared)
+    def capture_paid_attempt(self, authorization, *, head=HEAD, suffix="@main", started=None, clock=None):
         policy = json.loads((self.objects / self.inputs[7:]).read_bytes())
         workflow, sha = policy["workflow"].split("@")
-        started = datetime.now(timezone.utc).isoformat()
+        started = started or datetime.now(timezone.utc).isoformat()
         run = self.retain({"id": 9, "run_attempt": 1, "repository": {"full_name": CONSUMER},
-                           "head_sha": sha, "path": ".github/workflows/perfeng-paid.yml", "status": "in_progress",
+                           "head_sha": sha, "path": ".github/workflows/perfeng-paid.yml" + suffix, "status": "in_progress",
                            "run_started_at": started})
         state = self.retain({"number": PR["number"], "state": "open", "merged_at": None,
                              "base": {"sha": BASE, "ref": "main", "repo": {"full_name": PROVIDER}},
-                             "head": {"sha": "d" * 40}})
+                             "head": {"sha": head}})
         worker = self.retain(self.signed({"prepared": self.prepared_ref, "authorization": authorization,
                                          "workflow": policy["workflow"], "workerClass": policy["workerClass"],
                                          "runAttempt": f"https://github.com/{CONSUMER}/actions/runs/9/attempts/1",
@@ -322,9 +352,175 @@ json.dump({"attempts": attempts}, sys.stdout)
                             "GITHUB_WORKFLOW_REF": workflow + "@refs/heads/main", "GITHUB_WORKFLOW_SHA": sha,
                             "GITHUB_RUN_ID": "9", "GITHUB_RUN_ATTEMPT": "1",
                             "ARGUS_PERFENG_WORKER_CLASS": policy["workerClass"]}
+        env.update(clock or {})
         result = self.call("python3", TOOL, "capture", *self.authorized_options(authorization), "--worker", worker, env=env)
+        return authorization, result
+
+    def paid_capture(self, *, head=HEAD, suffix="@main"):
+        prepared = self.prep(formats=("oci-archive/v1", "oci-archive/v1"), mode="paid")
+        return self.capture_paid_attempt(self.authorization(prepared), head=head, suffix=suffix)
+
+    def test_paid_dispatch_rejects_a_moved_head_before_running_any_route(self):
+        _, result = self.paid_capture(head="d" * 40)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"current provider observation", result.stderr)
+        self.assertFalse((self.episode / "attempts").exists())
+
+    def test_paid_dispatch_rejects_unreviewed_workflow_path_suffix(self):
+        _, result = self.paid_capture(suffix="@refs/heads/other")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"original active CI attempt", result.stderr)
+        self.assertFalse((self.episode / "attempts").exists())
+
+    def test_synthetic_paid_dispatch_preserves_source_and_natural_enrollment_for_intake(self):
+        authorization, result = self.paid_capture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.root / "paid"
+        result = self.finish(authorization, output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stream = json.loads((output / "intake-stream.json").read_bytes())
+        self.assertEqual(stream["source"], digest((self.episode / "ledger.json").read_bytes()))
+        self.assertEqual(stream["revisions"][0]["reason"], "missing exact pair")
+        selected = stream["revisions"][1]
+        self.assertEqual(selected["event"], self.selected["event"])
+        self.assertEqual(selected["enrollment"]["lineage"]["cohort"], "natural")
+        self.assertEqual(len(selected["enrollment"]["observations"]), 2)
+        intake_rv = os.environ.get("RV_INTAKE")
+        if intake_rv:
+            manifest = {"evidenceKind": "synthetic", "streams": [stream]}
+            intake = self.call(intake_rv, "benchmark", "intake", data=encode(manifest))
+            self.assertEqual(intake.returncode, 0, intake.stderr)
+            reconciled = json.loads(intake.stdout)
+            self.assertEqual(reconciled["streams"][0]["source"], stream["source"])
+            self.assertEqual(len(reconciled["episodes"]), 2)
+            self.assertEqual(reconciled["episodes"][1]["event"], selected["event"])
+            self.assertTrue(reconciled["episodes"][1]["archive"]["controlComplete"])
+
+    def test_paid_prepare_requires_reviewed_provider_observation_age(self):
+        result = self.prep(formats=("oci-archive/v1", "oci-archive/v1"), mode="paid",
+                           provider_max_age=None, succeeds=False)
+        self.assertIn(b"reviewed provider observation age", result.stderr)
+
+    def test_paid_capture_rejects_an_expired_reviewed_observation(self):
+        # The signed observations have valid chronology while the worker's
+        # clock makes the most recent one older than the reviewed limit.
+        self.root.joinpath("sitecustomize.py").write_text("""
+import datetime
+import os
+
+class FixedDatetime(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 3, 10, 0, int(os.environ["EPISODE_TEST_CLOCK_SECOND"]), tzinfo=tz)
+
+datetime.datetime = FixedDatetime
+""")
+        clock = {"PYTHONPATH": str(self.root), "EPISODE_TEST_CLOCK_SECOND": "0"}
+        prepared = self.prep(formats=("oci-archive/v1", "oci-archive/v1"), mode="paid", provider_max_age=1,
+                             env=os.environ | clock)
+        signed_at = "2026-12-03T10:00:01Z"
+        authorization = self.authorization(prepared, timestamp=signed_at)
+        _, result = self.capture_paid_attempt(authorization, started=signed_at,
+                                              clock=clock | {"EPISODE_TEST_CLOCK_SECOND": "3"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"provider-open observation expired", result.stderr)
+        self.assertFalse((self.episode / "attempts").exists())
+
+    def test_verified_earlier_build_needs_owner_reviewed_enrollment_gap(self):
+        result = self.prep(prior_build=True, succeeds=False)
+        self.assertIn(b"reviewed enrollment gap", result.stderr)
+
+    def test_verified_earlier_build_keeps_specific_enrollment_gap(self):
+        prepared = self.prep(prior_build=True, review_prior=True)
+        gap = prepared["unenrolledGaps"][0]
+        self.assertEqual(gap["reason"], "Approved runner queue was unavailable before merge")
+        self.assertEqual(gap["evidence"], digest(b"original restricted queue receipt explaining missing enrollment"))
+
+    def test_oversize_rv_stdout_terminates_the_process_and_keeps_safe_gaps(self):
+        wrapper = self.root / "noisy-rv"
+        wrapper.write_text(f"""#!/usr/bin/python3
+import os
+import sys
+import time
+if sys.argv[1] == "live":
+    sys.stderr.write("private provider diagnostic")
+    sys.stderr.flush()
+    chunk = b"x" * (1 << 20)
+    for _ in range(65):
+        sys.stdout.buffer.write(chunk)
+    sys.stdout.flush()
+    time.sleep(20)
+os.execv({str(self.rv)!r}, [{str(self.rv)!r}, *sys.argv[1:]])
+""")
+        wrapper.chmod(0o700)
+        # Registration uses the shim's unmodified delegation to the pinned rv.
+        self.rv = wrapper
+        prepared = self.prep(formats=("fixture/v1", "fixture/v1"))
+        authorization = self.authorization(prepared)
+        result = self.capture(authorization, 1, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"did not return a report", result.stderr)
+        self.assertNotIn(b"private provider diagnostic", result.stderr)
+        attempt = self.episode / "attempts" / "000001"
+        self.assertEqual(json.loads((attempt / "capture.json").read_bytes())["missingReports"], [1, 2])
+        self.assertFalse(list(attempt.glob("report-*.json")))
+        self.assertEqual(self.finish(authorization, self.root / "partial").returncode, 0)
+
+    def test_recovers_with_unpublished_attempt_and_report(self):
+        prepared = self.prep(formats=("fixture/v1", "fixture/v1"))
+        authorization = self.authorization(prepared)
+        attempts = self.episode / "attempts"
+        attempts.mkdir(mode=0o700)
+        pending = attempts / ".pending-interrupted"
+        pending.mkdir(mode=0o700)
+        (pending / "run.json").write_bytes(b"{")
+        result = self.capture(authorization, 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recorded = attempts / "000001"
+        run_record = (recorded / "run.json").read_bytes()
+        (recorded / "report-1.json").rename(recorded / ".pending-report-interrupted")
+        (recorded / "capture.json").unlink()
+        interrupted = self.root / "interrupted"
+        result = self.finish(authorization, interrupted)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runs = json.loads((interrupted / "reports.json").read_bytes())["runs"]
+        self.assertEqual(len(runs), 1)
+        self.assertIsNone(runs[0]["closure"])
+        self.assertEqual(len(runs[0]["reports"]), 1)
+
+        result = self.capture(authorization, 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((recorded / "run.json").read_bytes(), run_record)
+        retry = json.loads((attempts / "000002" / "report-1.json").read_bytes())
+        self.assertEqual(len(retry["attempts"]), 4)
+
+    def test_finish_leaves_original_output_unchanged(self):
+        prepared = self.prep(formats=("fixture/v1", "fixture/v1"))
+        authorization = self.authorization(prepared)
+        output = self.root / "prepared-output"
+        result = self.finish(authorization, output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        originals = {path.name: path.read_bytes() for path in output.iterdir()}
+        self.assertNotEqual(self.finish(authorization, output).returncode, 0)
+        self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, originals)
+
+    def test_group_writable_signers_cannot_authorize_capture(self):
+        prepared = self.prep(formats=("fixture/v1", "fixture/v1"))
+        authorization = self.authorization(prepared)
+        self.signers.chmod(0o660)
+        result = self.capture(authorization, 1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"expected independent allowed signers", result.stderr)
+        self.assertFalse((self.episode / "attempts").exists())
+
+    def test_changed_seed_blocks_all_routes_before_dispatch(self):
+        prepared = self.prep(formats=("fixture/v1", "fixture/v1"))
+        authorization = self.authorization(prepared)
+        (self.objects / self.seed[7:]).write_bytes(b"changed seed")
+        result = self.capture(authorization, 1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"retained evidence digest mismatch", result.stderr)
         self.assertFalse((self.episode / "attempts").exists())
 
 

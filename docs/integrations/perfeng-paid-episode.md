@@ -64,6 +64,8 @@ Stage an inputs JSON object with the following fields.
 | `workflow`, `workerClass` | An exact Argus workflow identity, `stanimirivanov/argus/.github/workflows/<file>.yml@<commit>`, and one reviewed paid worker class. |
 | `eligible` | One entry for each discovered obligation, including optional and unrouted ones. |
 | `routes` | Digest of the Argus operator's reviewed route array. |
+| `maxProviderObservationAgeSeconds` | Required for paid capture. A positive integer approved by the owner that limits how old the provider-open observation can be when a route starts. |
+| `enrollmentGaps` | For each omitted eligible revision with a verified build pair, the reviewed `sequence`, original `event` digest, specific `reason` and `evidence` digest of the original record supporting the reason. Omit the array when there are no such revisions. |
 
 Each eligibility entry uses the Release Verification archive check fields
 `registrationIdentity`, `required`, `criticality`, `prerequisites`, `seed`,
@@ -89,8 +91,12 @@ python3 tools/perfeng-episode/episode.py prepare \
 The operator reviews `prepared.json`, along with the exact `frozen-enrollment.json`,
 original discovery, route array and `ledger.json` it pins. Review the original
 source and profile with the producer and resolve distinct input errors in a
-fresh episode directory. Keep an incomplete closure and resume from the saved
-cursor if the original revision moves or merges before enrollment. Continue the
+fresh episode directory. A skipped eligible revision with a verified build
+pair requires a specific, owner-reviewed enrollment gap supported by retained
+original evidence. The intake stream carries that reason and evidence digest.
+Producer-reported build gaps stay in the ledger window. Keep an incomplete
+closure and resume from the saved cursor if the original revision moves or
+merges before enrollment. Continue the
 cumulative provider collection according to its original rules.
 
 ## Retain approval and custody
@@ -129,7 +135,12 @@ dispatch. Deliver private inputs through the approved worker bootstrap. Set
 worker attestation ties the route authorization to that running Actions attempt
 and a fresh provider-open observation made after it started and after custody.
 The capture checks those originals against the Actions runtime and the
-approved enrollment. It has no scheduler, update token or registry publisher.
+approved enrollment. The original run attempt must identify the reviewed
+workflow file, with an optional `@main` or `@refs/heads/main` suffix. The
+worker checks the owner-approved observation age immediately before starting
+each route. If that age limit expires, retain the attempt and obtain a fresh
+observation for a newly authorized run attempt. It has no scheduler, update
+token or registry publisher.
 
 ```sh
 umask 077
@@ -142,7 +153,9 @@ python3 tools/perfeng-episode/episode.py capture \
 The operator-owned route receives the normal `rv live` request and artifact
 paths via `ARGUS_PERFENG_BUILD_RECEIPT`, `ARGUS_PERFENG_BASELINE_ARCHIVE`,
 `ARGUS_PERFENG_CANDIDATE_ARCHIVE`, `ARGUS_PERFENG_SEED`,
-`ARGUS_PERFENG_ENVIRONMENT` and `ARGUS_PERFENG_RUN_ATTEMPT`. Verify the archive
+`ARGUS_PERFENG_ENVIRONMENT` and `ARGUS_PERFENG_RUN_ATTEMPT`. The capture
+verifies the approved file digests and passes private, read-only stage copies
+of the receipt, archives, seed and environment. Verify the archive
 and manifest digests, inspect that each loaded Linux AMD64 image's config
 identity matches the receipt, and establish the reviewed starting conditions
 independently for each execution. Run the exact registered assertion and return
@@ -157,7 +170,12 @@ Release Verification call. Keep untrusted provider processes isolated from
 evidence, signing keys, metering credentials and trusted worker state.
 
 Capture uses the frozen registry and the same private Release Verification
-evidence directory for every attempt. A retry gets a new immutable workflow run
+evidence directory for every attempt. It publishes the run record with its
+attempt directory before dispatch and publishes completed report files
+atomically. Interrupted runs keep their committed records and any reports
+already published. A hidden pending path from a crash before publication is
+outside the attempt history. Release Verification stdout has a 64 MiB limit
+per invocation and stderr is discarded. A retry gets a new immutable workflow run
 attempt and worker approval and keeps the original enrollment, snapshot, routes
 and custody. Preserve raw reports, interrupted deliveries and inspection records
 from each run. Keep contents and paid costs out of workflow summaries, public
@@ -167,7 +185,9 @@ new review.
 ## Reconcile and hand off
 
 Run `finish` to a new private output directory using the same prepared and
-authorization references. Review `reports.json` and the archival output with
+authorization references. The command publishes the directory together with
+its complete output files, so it can be rerun at the same path after a crash
+before publication. Review `reports.json` and the archival output with
 the worker and billing owners. Have the worker sign completion only after a
 complete paired control. Use the
 [paid cost import guide](https://github.com/stanimirivanov/release-verification/blob/3b71af73a4314fabcb0c441a0e73d399ef4db8dc/docs/benchmark-archive.md#import-paid-costs-from-the-paired-control-workflow)
@@ -199,6 +219,7 @@ Rehearsal output stays in the pilot cohort and has no owner intake stream.
 
 Run `make perfeng-episode-check RV=/absolute/path/to/rv` for the local synthetic
 exercise of the complete freeze, guarded execution, retained retry and cost
-import. For recovery from a partial run, inspect its private evidence before
+import. Set `RV_INTAKE` to the reviewed #61 executable to additionally pass the
+synthetic paid stream through native intake. For recovery from a partial run, inspect its private evidence before
 authorizing a new attempt. Preserve the original attempt record even when it
 contains a gap. Stop paid execution by withholding further worker authorization.
