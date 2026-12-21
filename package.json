@@ -18,13 +18,13 @@
     "licenses:check": "tsx contracts/scripts/check-licenses.ts"
   },
   "dependencies": {
-    "effect": "4.1.6"
+    "effect": "4.2.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
-    "@playwright/test": "1.65.1",
+    "@biomejs/biome": "2.6.11",
+    "@playwright/test": "1.66.1",
     "@types/node": "24.12.1",
-    "tsx": "4.23.15",
-    "typescript": "7.0.2"
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   }
 }
